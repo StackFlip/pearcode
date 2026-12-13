@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Loopback Node HTTP/WebSocket bridge for xsim-serve Unix socket.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Loopback Node HTTP/WebSocket bridge for xsim-serve Unix socket.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";

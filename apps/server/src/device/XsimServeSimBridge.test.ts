@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetchInEffect:off abortControllerInEffect:off -- Exercises live Unix sockets, loopback HTTP/AVCC streams, and CLI subprocesses.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch-in-effect, effecttsgo/abort-controller-in-effect -- Exercises live Unix sockets, loopback HTTP/AVCC streams, and CLI subprocesses.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

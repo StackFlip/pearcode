@@ -1,20 +1,14 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
-import * as Schema from "effect/Schema";
 import type { DeviceHostSummary, DeviceSummary, EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { useRef, useState } from "react";
-import {
-  captureDeviceScreenshot,
-  DeviceScreenshotError,
-} from "@t3tools/client-runtime/device/screenshot";
 import { renewDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
 import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DeviceStreamView } from "./DeviceStreamView";
 import { DeviceToolsPanel } from "./DeviceToolsPanel";
+import { captureDeviceScreenshotWithRetry } from "./deviceScreenshotRetry";
 import { useDeviceControls } from "./useDeviceControls";
-
-const isDeviceScreenshotError = Schema.is(DeviceScreenshotError);
 
 const DOWNLOAD_URL_LIFETIME_MS = 60_000;
 
@@ -51,18 +45,10 @@ export function DeviceWorkspace(props: {
     setScreenshotError(null);
     const target = { access, platform: props.device.platform, deviceId: props.device.id };
     try {
-      let image: Blob;
-      try {
-        image = await captureDeviceScreenshot(target, new AbortController().signal);
-      } catch (cause) {
-        if (!isDeviceScreenshotError(cause) || cause.status !== 401) throw cause;
-        const renewed = await renewDeviceHubAccess(props.environmentId, props.device.hostId);
-        if (!renewed) throw cause;
-        image = await captureDeviceScreenshot(
-          { ...target, access: renewed },
-          new AbortController().signal,
-        );
-      }
+      const image = await captureDeviceScreenshotWithRetry({
+        target,
+        renewAccess: () => renewDeviceHubAccess(props.environmentId, props.device.hostId),
+      });
       const url = URL.createObjectURL(image);
       const link = document.createElement("a");
       link.href = url;

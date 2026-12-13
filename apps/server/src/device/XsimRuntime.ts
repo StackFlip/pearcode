@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Low-level Unix socket HTTP, WebSocket framing, executable stat, and XSF0/MJPEG stream helpers.
+// oxlint-disable effecttsgo/node-builtin-import -- Low-level Unix socket HTTP, WebSocket framing, executable stat, and XSF0/MJPEG stream helpers.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";

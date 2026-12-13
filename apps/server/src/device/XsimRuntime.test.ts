@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercises live Unix sockets and temp executables.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises live Unix sockets and temp executables.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";

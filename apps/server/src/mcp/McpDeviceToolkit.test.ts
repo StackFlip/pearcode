@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercises live Unix sockets and real bound agent-device CLI subprocesses.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises live Unix sockets and real bound agent-device CLI subprocesses.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -769,7 +769,11 @@ it.effect(
               launchedBundleIds.push(input.args[input.args.length - 1] ?? "");
               return Effect.succeed(makeOutput("Launched com.example.Demo"));
             }
-            if (input.command === xsimBin && input.args.includes("ax")) {
+            if (
+              input.command === xsimBin &&
+              input.args.includes("a11y") &&
+              input.args.includes("snapshot")
+            ) {
               return Effect.succeed(
                 makeOutput(
                   JSON.stringify([
