@@ -1084,12 +1084,27 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     },
   );
 
-  const refreshAfterShutdown = (ready: DeviceReadiness) =>
+  const refreshAfterPowerChange = (ready: DeviceReadiness) =>
     refresh(ready).pipe(
       Effect.catch((cause) =>
-        Effect.logWarning("Device discovery unavailable after shutdown", { cause }),
+        Effect.logWarning("Device discovery unavailable after power change", { cause }),
       ),
     );
+
+  // Check the remaining sessions and enter standby under lifecycleLock. Refresh takes the lock itself.
+  const standbyIfUnused = Effect.fn("DeviceService.standbyIfUnused")(function* (
+    session: DeviceSession,
+    state: DeviceServiceState,
+  ) {
+    const { hostId, deviceId, platform } = session;
+    if (state.sessions.some((other) => other.hostId === hostId && other.deviceId === deviceId)) {
+      return null;
+    }
+    const ready = yield* currentReadiness(hostId);
+    if (!ready?.devices.standby) return null;
+    yield* ready.devices.standby({ id: deviceId, platform }).pipe(Effect.ignore);
+    return ready;
+  });
 
   const shutdownDevice = Effect.fn("DeviceService.shutdownDevice")(function* (
     ready: DeviceReadiness,
@@ -1110,7 +1125,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const close: DeviceService["Service"]["close"] = Effect.fn("DeviceService.close")(
     function* (input) {
       // Open publishes under the same lock; an old close must not release a reopened claim.
-      const closing = yield* lifecycleLock.withPermit(
+      const changedHosts = new Map<DeviceHostId, DeviceReadiness>();
+      yield* lifecycleLock.withPermit(
         Effect.gen(function* () {
           const { state } = yield* SynchronizedRef.get(stateRef);
           const inScope = state.sessions.filter(
@@ -1147,8 +1163,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               yield* ready.releaseAgentSession(name, session.deviceId);
             }
           }
-          if (input.shutdown) yield* releaseLaunchers(ending);
           if (input.shutdown) {
+            yield* releaseLaunchers(ending);
             for (const session of closing) {
               const ready = yield* currentReadiness(session.hostId);
               if (!ready)
@@ -1157,24 +1173,22 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
                   reason: "Device host is not running. Reconnect before retrying close.",
                 });
               yield* shutdownDevice(ready, session.deviceId, session.platform);
+              changedHosts.set(ready.hostId, ready);
             }
           }
-          yield* publish((current) => ({
+          const next = yield* publish((current) => ({
             ...current,
             sessions: current.sessions.filter((session) => !ending.includes(session)),
           }));
-          return closing;
+          if (!input.shutdown) {
+            for (const session of closing) {
+              const ready = yield* standbyIfUnused(session, next);
+              if (ready) changedHosts.set(ready.hostId, ready);
+            }
+          }
         }),
       );
-      if (input.shutdown)
-        yield* Effect.forEach(
-          closing,
-          (session) =>
-            currentReadiness(session.hostId).pipe(
-              Effect.flatMap((ready) => (ready ? refreshAfterShutdown(ready) : Effect.void)),
-            ),
-          { discard: true },
-        );
+      yield* Effect.forEach(changedHosts.values(), refreshAfterPowerChange, { discard: true });
     },
   );
 
@@ -1191,7 +1205,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       }));
       const ready = yield* readiness(host.id);
       yield* shutdownDevice(ready, input.deviceId, input.platform);
-      yield* refreshAfterShutdown(ready);
+      yield* refreshAfterPowerChange(ready);
     },
   );
 
@@ -1274,7 +1288,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const releaseIdleClaim: DeviceService["Service"]["releaseIdleClaim"] = Effect.fn(
     "DeviceService.releaseIdleClaim",
   )(function* (claim, idle) {
-    return yield* lifecycleLock.withPermit(
+    const released = yield* lifecycleLock.withPermit(
       Effect.gen(function* () {
         const { state } = yield* SynchronizedRef.get(stateRef);
         // Identity, not thread/host/device: a reopened session is a new claim.
@@ -1289,13 +1303,16 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           );
           yield* ready.releaseAgentSession(name, claim.deviceId);
         }
-        yield* publish((current) => ({
+        const next = yield* publish((current) => ({
           ...current,
           sessions: current.sessions.filter((session) => session !== claim),
         }));
-        return true;
+        return { standbyHost: yield* standbyIfUnused(claim, next) };
       }),
     );
+    if (!released) return false;
+    if (released.standbyHost) yield* refreshAfterPowerChange(released.standbyHost);
+    return true;
   });
 
   const locate = <T extends { readonly hostId: DeviceHostId }>(

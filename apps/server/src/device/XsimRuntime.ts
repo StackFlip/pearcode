@@ -91,6 +91,7 @@ const decodeSimctlDevicesJson = Schema.decodeEffect(Schema.fromJsonString(Simctl
 
 const XsimSessionMetaSchema = Schema.Struct({
   socket_dir: Schema.optionalKey(Schema.String),
+  standby: Schema.optionalKey(Schema.Boolean),
 });
 
 const decodeXsimSessionMeta = Schema.decodeEffect(Schema.fromJsonString(XsimSessionMetaSchema));
@@ -298,6 +299,8 @@ export const resolveXsimServeSocket = Effect.fn("XsimRuntime.resolveXsimServeSoc
   const raw = yield* Effect.sync(() => readOptionalUtf8(metaPath));
   if (raw !== null) {
     const parsed = yield* decodeXsimSessionMeta(raw).pipe(Effect.orElseSucceed(() => null));
+    // A frozen xsim-serve leaves its socket on disk but cannot respond until simctl boot.
+    if (parsed?.standby === true) return null;
     const socketDir = parsed?.socket_dir?.trim();
     if (socketDir) {
       const candidate = NodePath.join(socketDir, "serve.sock");

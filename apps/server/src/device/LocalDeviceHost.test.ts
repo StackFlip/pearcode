@@ -580,6 +580,7 @@ it.effect(
       );
 
       const runnerCalls: Array<ProcessRunner.ProcessRunInput> = [];
+      let standbyResult = processOutput(0);
       const host = yield* LocalDeviceHost.make().pipe(
         Effect.provide(Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer)),
         Effect.provideService(HostProcess.Environment, {
@@ -599,6 +600,9 @@ it.effect(
         Effect.provideService(ProcessRunner.ProcessRunner, {
           run: (input) => {
             runnerCalls.push(input);
+            if (input.command === xsimBin && input.args[1] === "standby") {
+              return Effect.succeed(standbyResult);
+            }
             if (input.command === xsimBin && input.args.includes("list")) {
               return Effect.succeed(
                 processOutput(
@@ -710,6 +714,44 @@ it.effect(
       );
       expect(appearanceCall).toBeDefined();
       expect(appearanceCall?.detached).toBeUndefined();
+
+      const device = listed.devices[0]!;
+      yield* agentReady.devices.standby!(device);
+      expect(runnerCalls.at(-1)).toMatchObject({
+        command: xsimBin,
+        args: ["simctl", "standby", udid],
+      });
+      const alreadyOff = "Unable to standby device in current state: Shutdown";
+      for (const result of [
+        processOutput(149, "", alreadyOff),
+        processOutput(149),
+        processOutput(1, "", alreadyOff),
+        processOutput(1, alreadyOff),
+      ]) {
+        standbyResult = result;
+        yield* agentReady.devices.standby!(device);
+      }
+      standbyResult = processOutput(1, "", "standby failed");
+      expect(yield* agentReady.devices.standby!(device).pipe(Effect.flip)).toMatchObject({
+        _tag: "DeviceOperationError",
+        operation: "standby",
+      });
+
+      NodeFS.writeFileSync(
+        NodePath.join(xsimStateDir, "devices", udid, "session.json"),
+        JSON.stringify({ standby: true }),
+      );
+      yield* agentReady.devices.boot({ ...device, booted: false });
+      expect(runnerCalls.at(-1)).toMatchObject({
+        command: xsimBin,
+        args: ["simctl", "boot", udid],
+      });
+
+      yield* agentReady.devices.shutdown(device);
+      expect(runnerCalls.at(-1)).toMatchObject({
+        command: xsimBin,
+        args: ["simctl", "shutdown", udid],
+      });
 
       const bootId = DeviceId.make("XSIM-LOCAL-BOOT");
       yield* agentReady.devices.boot({

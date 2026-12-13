@@ -281,10 +281,6 @@ describe("XsimRuntime", () => {
           NodeFS.mkdirSync(customSockDir, { recursive: true });
           NodeFS.mkdirSync(deviceDir, { recursive: true });
           const socketPath = NodePath.join(customSockDir, "serve.sock");
-          NodeFS.writeFileSync(
-            NodePath.join(deviceDir, "session.json"),
-            JSON.stringify({ socket_dir: customSockDir }),
-          );
 
           const server = NodeHttp.createServer((req, res) => {
             const chunks: Array<Buffer> = [];
@@ -311,8 +307,16 @@ describe("XsimRuntime", () => {
               Effect.promise(() => new Promise<void>((resolve) => server.close(() => resolve()))),
           );
 
-          const resolvedSock = yield* resolveXsimServeSocket(dir, udid);
-          assert.equal(resolvedSock, socketPath);
+          const fallbackDir = NodePath.join(deviceDir, "session");
+          NodeFS.mkdirSync(fallbackDir);
+          NodeFS.symlinkSync(socketPath, NodePath.join(fallbackDir, "serve.sock"));
+          for (const standby of [undefined, true, false]) {
+            NodeFS.writeFileSync(
+              NodePath.join(deviceDir, "session.json"),
+              JSON.stringify({ socket_dir: customSockDir, standby }),
+            );
+            assert.equal(yield* resolveXsimServeSocket(dir, udid), standby ? null : socketPath);
+          }
 
           const health = yield* Effect.promise(() =>
             xsimUnixRequest(socketPath, { path: "/health" }),

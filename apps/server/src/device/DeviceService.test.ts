@@ -148,6 +148,7 @@ const fixture = Effect.fn("fixture")(function* (
   installTool?: Parameters<typeof DeviceService.makeWithHosts>[3],
   options: {
     readonly endsDevices?: boolean;
+    readonly standby?: DeviceHost.DeviceOperations["standby"];
     readonly routesStreams?: boolean;
     readonly onClose?: Effect.Effect<"ok" | "missing" | "reject" | "http_error" | "malformed">;
     readonly onPlatformAvailability?: Effect.Effect<void>;
@@ -305,6 +306,7 @@ const fixture = Effect.fn("fixture")(function* (
     hub: { origin: "http://device.test" },
     devices: {
       ...hubDevices,
+      ...(options.standby ? { standby: options.standby } : {}),
       list: hubDevices.list.pipe(
         Effect.tap(() => {
           const afterResult = listing.afterNextResult;
@@ -1414,6 +1416,82 @@ describe("agent session release on close", () => {
     threadId: ThreadId,
     deviceId = "Pixel_API_35",
   ) => service.open({ threadId, deviceId, platform: "android" });
+
+  it.effect.each([
+    "close",
+    "idle release",
+    "shutdown",
+    "close with shutdown",
+    "standby failure",
+  ] as const)("reserves standby for the last session without power off (%s)", (operation) =>
+    Effect.gen(function* () {
+      const simulator = {
+        id: DeviceId.make("iphone"),
+        name: "iPhone",
+        platform: "ios" as const,
+        version: "iOS 26",
+        booted: true,
+        physical: false,
+      };
+      const standbyCalls: Array<{ id: string; platform: string }> = [];
+      const { service, devices, requests } = yield* fixture(
+        Effect.void,
+        undefined,
+        false,
+        undefined,
+        false,
+        undefined,
+        {
+          standby: (device) => {
+            standbyCalls.push(device);
+            if (operation === "standby failure") {
+              return Effect.fail(
+                new DeviceOperationError({
+                  operation: "standby",
+                  reason: "command_failed",
+                  cause: new Error("offline"),
+                }),
+              );
+            }
+            simulator.booted = false;
+            return Effect.void;
+          },
+        },
+      );
+      devices.push(simulator);
+      yield* service.configure({ enabled: true });
+      const input = {
+        threadId: ThreadId.make("holder"),
+        deviceId: simulator.id,
+        platform: simulator.platform,
+      };
+      const claim = yield* service.open(input);
+      const other = ThreadId.make("other");
+      yield* service.open({ ...input, threadId: other });
+      yield* service.close({ threadId: other, shutdown: false });
+      expect(standbyCalls).toEqual([]);
+      expect((yield* service.state).sessions).toEqual([claim]);
+
+      if (operation === "idle release") {
+        expect(yield* service.releaseIdleClaim(claim, Effect.succeed(true))).toBe(true);
+      } else if (operation === "shutdown") {
+        yield* service.shutdown(input);
+      } else {
+        yield* service.close({ ...input, shutdown: operation === "close with shutdown" });
+      }
+
+      const powerOff = operation === "shutdown" || operation === "close with shutdown";
+      expect(requests.some((url) => url.endsWith("/shutdown"))).toBe(powerOff);
+      expect(standbyCalls).toEqual(powerOff ? [] : [{ id: simulator.id, platform: "ios" }]);
+      const state = yield* service.state;
+      expect(state.sessions).toEqual([]);
+      if (!powerOff) {
+        expect(state.devices.find((device) => device.id === simulator.id)?.booted).toBe(
+          operation === "standby failure",
+        );
+      }
+    }),
+  );
 
   it.effect("releases only the caller's session, keeps the device booted, and is idempotent", () =>
     Effect.gen(function* () {

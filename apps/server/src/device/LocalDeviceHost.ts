@@ -1283,6 +1283,23 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
         });
       }
     }),
+    standby: Effect.fn("LocalDeviceHost.xsimStandby")(function* (device) {
+      const result = yield* runSimctlWith(xsim, ["standby", device.id], { timeoutMs: 15_000 });
+      const alreadyOff = "Unable to standby device in current state";
+      if (
+        result.code === 0 ||
+        result.code === 149 ||
+        result.stderr.includes(alreadyOff) ||
+        result.stdout.includes(alreadyOff)
+      )
+        return;
+      return yield* new DeviceOperationError({
+        operation: "standby",
+        reason: "command_failed",
+        exitCode: result.code,
+        cause: result,
+      });
+    }),
     shutdown: (device) =>
       runSimctlWith(xsim, ["shutdown", device.id], { timeoutMs: 30_000 }).pipe(
         Effect.flatMap((result) =>
@@ -1451,6 +1468,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
               : hubOps.boot(device, context),
           attach: (device) =>
             device.platform === "ios" ? xsimOps.attach(device) : hubOps.attach(device),
+          standby: (device) => (device.platform === "ios" ? xsimOps.standby!(device) : Effect.void),
           shutdown: (device) =>
             device.platform === "ios" ? xsimOps.shutdown(device) : hubOps.shutdown(device),
           screenshot: (device) =>
