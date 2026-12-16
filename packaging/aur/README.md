@@ -1,17 +1,10 @@
 # AUR packaging
 
-This directory maintains the [`t3code-bin`](https://aur.archlinux.org/packages/t3code-bin) and
-[`t3code-nightly-bin`](https://aur.archlinux.org/packages/t3code-nightly-bin) packages. Both
-repackage the official x86_64 and ARM64 AppImages from GitHub Releases.
+The stable release workflow calls [Publish AUR package](../../.github/workflows/publish-aur.yml) only when `AUR_SSH_PRIVATE_KEY` is configured. It downloads the x86_64 and ARM64 AppImages from `StackFlip/t3code`, updates checksums and builds the package before publishing. Enable this only with permission to maintain `t3code-bin`.
 
-## Publishing
+The local script also supports upstream nightly packages. GitHub Actions only publishes stable versions.
 
-The release workflow calls `.github/workflows/publish-aur.yml` after publishing a GitHub release;
-the workflow can also be run manually for a specific tag. It selects the stable or nightly
-package, then updates its version and both architectures' asset names and checksums, builds it
-for the host architecture, regenerates `.SRCINFO`, and pushes it to the AUR.
-
-To validate a release on Arch Linux:
+To validate a release on Arch Linux, leave `AUR_SSH_PRIVATE_KEY` unset and run the following commands.
 
 ```bash
 sudo pacman -Syu --needed base-devel github-cli jq namcap

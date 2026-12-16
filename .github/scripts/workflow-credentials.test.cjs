@@ -67,14 +67,12 @@ test("jobs that push run this workflow's own actions", () => {
   }
 });
 
-test("release deploys give the Vercel token to the deploy step only", () => {
-  const all = jobs("workflows/release.yml");
-  for (const name of ["build_web", "build_marketing"]) {
-    assert.doesNotMatch(all[name].split(/^ {4}steps:\n/m)[0], /secrets\.VERCEL/);
-    const withToken = steps(all[name]).filter((step) => step.includes("secrets.VERCEL_TOKEN"));
-    assert.equal(withToken.length, 1);
-    assert.match(withToken[0], /name: Build staged deployment/);
-  }
+test("the release web build gives the Vercel token to the deploy step only", () => {
+  const { build_web } = jobs("workflows/release.yml");
+  assert.doesNotMatch(build_web.split(/^ {4}steps:\n/m)[0], /secrets\.VERCEL/);
+  const withToken = steps(build_web).filter((step) => step.includes("secrets.VERCEL_TOKEN"));
+  assert.equal(withToken.length, 1);
+  assert.match(withToken[0], /name: Build staged deployment/);
 });
 
 test("the version override token covers this repository only", () => {
