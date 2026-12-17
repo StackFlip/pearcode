@@ -1,6 +1,6 @@
 # Pear Code stable releases
 
-[Release](../../.github/workflows/release.yml) publishes desktop installers, updater metadata, CLI archives and `SHA256SUMS` to `StackFlip/t3code`. Every successful run publishes a stable release marked latest. There is no scheduled run, nightly promotion, preview draft or dry run. The separate macOS PR preview workflows skip this repository.
+[Release](../../.github/workflows/release.yml) publishes desktop installers, updater metadata, CLI archives and `SHA256SUMS` to `StackFlip/pearcode`. Every successful run publishes a stable release marked latest. There is no scheduled run, nightly promotion, preview draft or dry run. The separate macOS PR preview workflows skip this repository.
 
 ## Start a release
 

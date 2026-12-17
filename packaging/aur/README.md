@@ -1,6 +1,6 @@
 # AUR packaging
 
-The stable release workflow calls [Publish AUR package](../../.github/workflows/publish-aur.yml) only when `AUR_SSH_PRIVATE_KEY` is configured. It downloads the x86_64 and ARM64 AppImages from `StackFlip/t3code`, updates checksums and builds the package before publishing. Enable this only with permission to maintain `t3code-bin`.
+The stable release workflow calls [Publish AUR package](../../.github/workflows/publish-aur.yml) only when `AUR_SSH_PRIVATE_KEY` is configured. It downloads the x86_64 and ARM64 AppImages from `StackFlip/pearcode`, updates checksums and builds the package before publishing. Enable this only with permission to maintain `t3code-bin`.
 
 The local script also supports upstream nightly packages. GitHub Actions only publishes stable versions.
 

@@ -226,7 +226,7 @@ it.layer(NodeServices.layer)("Discord release CLI and workflow", (it) => {
       const replacements: Record<string, string> = {
         "needs.preflight.outputs.version": latestAnnouncement.version,
         "needs.preflight.outputs.tag": latestAnnouncement.tag,
-        "github.repository": "StackFlip/t3code",
+        "github.repository": "StackFlip/pearcode",
       };
       const announce = workflowRun(workflow, "Announce latest release on Discord").replace(
         /\$\{\{ (.*?) \}\}/g,
@@ -253,7 +253,7 @@ it.layer(NodeServices.layer)("Discord release CLI and workflow", (it) => {
         parse: [],
         roles: [latestAnnouncement.roleId],
       });
-      const url = "https://github.com/StackFlip/t3code/releases/tag/v1.2.3";
+      const url = "https://github.com/StackFlip/pearcode/releases/tag/v1.2.3";
       assert.equal(payload.embeds[0]?.title, "Pear Code v1.2.3");
       assert.equal(payload.embeds[0]?.url, url);
       assert.equal(payload.embeds[0]?.description, `[View full release notes on GitHub](${url})`);

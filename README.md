@@ -13,7 +13,7 @@
   <a href="./TRADEMARK.md">Trademark Policy</a>
 </p>
 
-> **Unofficial fork notice:** Pear Code is maintained by StackFlip at [StackFlip/t3code](https://github.com/StackFlip/t3code). It is an unofficial derivative based on the MIT-licensed source code of [pingdotgg/t3code](https://github.com/pingdotgg/t3code) and is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
+> **Unofficial fork notice:** Pear Code is maintained by StackFlip at [StackFlip/pearcode](https://github.com/StackFlip/pearcode). It is an unofficial derivative based on the MIT-licensed source code of [pingdotgg/t3code](https://github.com/pingdotgg/t3code) and is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
 
 ## Overview
 
@@ -48,7 +48,7 @@ Instead of requiring a Mac or Xcode for every UI loop, Pear Code detects your lo
 ### Install and run locally
 
 ```bash
-git clone https://github.com/StackFlip/t3code.git pearcode
+git clone https://github.com/StackFlip/pearcode.git pearcode
 cd pearcode
 pnpm install --frozen-lockfile
 vp dev

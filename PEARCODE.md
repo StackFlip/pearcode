@@ -1,6 +1,6 @@
 # Pear Code
 
-**Pear Code** (`StackFlip/t3code`) is an unofficial fork based on the MIT-licensed [T3 Code](https://github.com/pingdotgg/t3code) source code. It is maintained by StackFlip and is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
+**Pear Code** (`StackFlip/pearcode`) is an unofficial fork based on the MIT-licensed [T3 Code](https://github.com/pingdotgg/t3code) source code. It is maintained by StackFlip and is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
 
 ## What Pear Code Adds
 
