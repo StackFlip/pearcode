@@ -167,6 +167,7 @@ const IOS_MSG_TOUCH = 0x03;
 const IOS_MSG_BUTTON = 0x04;
 const IOS_MSG_KEY = 0x06;
 const IOS_MSG_ORIENTATION = 0x07;
+const IOS_MSG_TEXT = 0x08;
 const IOS_TAG_SCREEN_CONFIG = 0x82;
 const IOS_TAG_INPUT_ADMITTED = 0x83;
 
@@ -325,7 +326,6 @@ export interface DeviceStreamClient {
   /** Normalized 0..1 coordinates in the displayed frame. */
   readonly sendTouch: (phase: "begin" | "move" | "end", x: number, y: number) => void;
   readonly sendKey: (event: KeyboardEvent, phase: "down" | "up") => void;
-  /** Android only: iOS input is HID key codes, which cannot carry arbitrary text. */
   readonly sendText: (text: string) => void;
   readonly pressButton: (button: DeviceHardwareButton) => void;
   readonly rotate: () => void;
@@ -891,6 +891,9 @@ export function createDeviceStreamClient(
       videoController.abort();
       closeDecoder();
       const immediate = immediateReconnect;
+      iosInputAdmitted = false;
+      iosInputUnavailable = false;
+      heldIosModifiers.clear();
       immediateReconnect = false;
       connecting(retryDetail);
       scheduleRetry("video", () => void readIosVideo(), immediate);
@@ -1402,6 +1405,8 @@ export function createDeviceStreamClient(
       fail(resolve(msg("This browser cannot decode the Android stream (WebCodecs unavailable).")));
   };
 
+  const heldIosModifiers = new Set<number>();
+
   const start = () => {
     if (!stopped) return;
     stopped = false;
@@ -1409,6 +1414,7 @@ export function createDeviceStreamClient(
     configuring = false;
     iosInputAdmitted = false;
     iosInputUnavailable = false;
+    heldIosModifiers.clear();
     connecting();
     if (serveSimOnly) {
       if (!target.videoOnly) void connectIosInput();
@@ -1427,6 +1433,9 @@ export function createDeviceStreamClient(
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    iosInputAdmitted = false;
+    iosInputUnavailable = false;
+    heldIosModifiers.clear();
     immediateReconnect = false;
     generation++;
     videoGeneration++;
@@ -1529,7 +1538,13 @@ export function createDeviceStreamClient(
     sendKey: (event, phase) => {
       if (avcc) {
         const usage = hidUsageForCode(event.code);
-        if (usage !== null) send(taggedJson(IOS_MSG_KEY, { type: phase, usage }));
+        if (usage !== null) {
+          if (usage >= 0xe0 && usage <= 0xe7) {
+            if (phase === "down") heldIosModifiers.add(usage);
+            else heldIosModifiers.delete(usage);
+          }
+          send(taggedJson(IOS_MSG_KEY, { type: phase, usage }));
+        }
         return;
       }
       if (phase !== "down") return;
@@ -1541,7 +1556,15 @@ export function createDeviceStreamClient(
       }
     },
     sendText: (text) => {
-      if (avcc) return;
+      if (avcc) {
+        if (!text) return;
+        for (const usage of heldIosModifiers) {
+          send(taggedJson(IOS_MSG_KEY, { type: "up", usage }));
+        }
+        heldIosModifiers.clear();
+        send(taggedJson(IOS_MSG_TEXT, { text }));
+        return;
+      }
       let chunk = "";
       let chunkBytes = 0;
       let sentChunks = 0;

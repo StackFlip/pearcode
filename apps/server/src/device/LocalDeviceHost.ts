@@ -47,11 +47,12 @@ import { ensureXsimAgentCli } from "./XsimAgentCli.ts";
 import {
   type XsimAxNode,
   type XsimRunner,
+  type XsimRunnerKind,
   parseSimctlAxJson,
   parseSimctlDevicesJson,
-  resolveXsimRunner,
+  resolveXsimEnv,
+  resolveXsimRunnerWithStatus,
   resolveXsimServeSocket,
-  resolveXsimStateDir,
   simctlInvocation,
   xsimUnixRequest,
 } from "./XsimRuntime.ts";
@@ -141,9 +142,12 @@ const platformReason = Effect.fn("LocalDeviceHost.platformReason")(function* (
   const hostPlatform = yield* HostProcess.Platform;
   if (platform === "ios") {
     if (hostPlatform === "linux") {
-      const xsimRunner = yield* resolveXsimRunner();
+      const homeDirectory = yield* HostProcess.HomeDirectory;
+      const { runner: xsimRunner, reason } = yield* resolveXsimRunnerWithStatus({
+        homeDirectory,
+      });
       if (xsimRunner) return null;
-      return "iOS Simulators on Linux need xsim (install via xtoolbox or put xsim on PATH).";
+      return reason ?? "xtoolbox not found: install xtoolbox and xsim";
     }
     if (hostPlatform !== "darwin") return "iOS Simulators need macOS with Xcode.";
     if (!(yield* isCommandAvailable("xcrun"))) return "Xcode command line tools were not found.";
@@ -363,12 +367,17 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   const currentHostEnvironment = currentSdk.pipe(
     Effect.map((sdk) => deviceHostEnvironment(environment, sdk.root, hostPlatform, path)),
   );
-  const resolveActiveXsimRunner = resolveXsimRunner().pipe(
+  const xsimEffectiveEnv = (kind: XsimRunnerKind) =>
+    resolveXsimEnv(kind, environment, homeDirectory, path);
+  const resolveActiveXsimRunnerStatus = resolveXsimRunnerWithStatus({ homeDirectory }).pipe(
     Effect.provideService(HostProcess.Platform, hostPlatform),
     Effect.provideService(HostProcess.Environment, environment),
+    Effect.provideService(HostProcess.HomeDirectory, homeDirectory),
     Effect.provideService(ProcessRunner.ProcessRunner, runner),
   );
-  const xsimStateDir = resolveXsimStateDir(environment, homeDirectory, path);
+  const resolveActiveXsimRunner = resolveActiveXsimRunnerStatus.pipe(
+    Effect.map((resolution) => resolution.runner),
+  );
   const startLock = yield* Semaphore.make(1);
   const runningRef = yield* Ref.make<RunningHost | null>(null);
   const restartDelayRef = yield* Ref.make(0);
@@ -382,6 +391,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       Effect.provideService(FileSystem.FileSystem, fs),
       Effect.provideService(Path.Path, path),
       Effect.provideService(HostProcess.Environment, environment),
+      Effect.provideService(HostProcess.HomeDirectory, homeDirectory),
       Effect.provideService(HostProcess.Platform, hostPlatform),
       Effect.provideService(ProcessRunner.ProcessRunner, runner),
     );
@@ -431,7 +441,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       label: LOCAL_DEVICE_HOST_LABEL,
       platforms,
       hubInstalled,
-      agentDeviceInstalled,
+      agentDeviceInstalled: agentDeviceInstalled || Boolean(running?.xsimCliPath),
     };
   });
 
@@ -885,13 +895,20 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       (subcommand !== undefined && XSIM_DAEMON_SPAWNING_SUBCOMMANDS.has(subcommand)
         ? false
         : undefined);
+    const xsimEnv = xsimEffectiveEnv(xsim.kind);
     return currentSdk.pipe(
-      Effect.flatMap((sdk) =>
-        runner.run({
+      Effect.flatMap((sdk) => {
+        const baseEnv = deviceHostEnvironment(environment, sdk.root, hostPlatform, path);
+        return runner.run({
           command: invocation.command,
           args: invocation.args,
           cwd: workingDirectory,
-          env: deviceHostEnvironment(environment, sdk.root, hostPlatform, path),
+          env: {
+            ...baseEnv,
+            XSIM_STATE_DIR: xsimEnv.stateDir,
+            XSIM_RUNTIMES_DIR: xsimEnv.runtimesDir,
+            XSIM_APPLE_STORE: xsimEnv.appleStore,
+          },
           timeout: Duration.millis(options?.timeoutMs ?? 20_000),
           timeoutBehavior: "timedOutResult",
           ...(detached === undefined ? {} : { detached }),
@@ -899,8 +916,8 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
           ...(options?.maxOutputBytes === undefined
             ? {}
             : { maxOutputBytes: options.maxOutputBytes }),
-        }),
-      ),
+        });
+      }),
       Effect.map((result) => ({
         stdout: result.stdout,
         stderr: result.stderr,
@@ -965,6 +982,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
           }),
       ),
     );
+    const xsimEnv = xsimEffectiveEnv(xsim.kind);
     const services = yield* Effect.context<never>();
     const runPromise = Effect.runPromiseWith(services);
     const bridge = yield* Effect.tryPromise({
@@ -976,7 +994,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
                 Effect.orElseSucceed(() => [] as ReadonlyArray<DeviceHost.HostDevice>),
               ),
             ),
-          resolveSocket: (udid) => runPromise(resolveXsimServeSocket(xsimStateDir, udid)),
+          resolveSocket: (udid) => runPromise(resolveXsimServeSocket(xsimEnv.stateDir, udid)),
           runSimctl: (simctlArgs, timeoutMs) =>
             runPromise(
               runSimctlWith(xsim, simctlArgs, timeoutMs === undefined ? undefined : { timeoutMs }),
@@ -1203,13 +1221,13 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
 
   const run: DeviceHost.DeviceHostReady["run"] = (command, args, options) => {
     if (hostPlatform === "linux" && command === "xcrun" && args[0] === "simctl") {
-      return resolveActiveXsimRunner.pipe(
-        Effect.flatMap((xsim) =>
-          xsim
-            ? runSimctlWith(xsim, args.slice(1), options)
+      return resolveActiveXsimRunnerStatus.pipe(
+        Effect.flatMap((resolution) =>
+          resolution.runner
+            ? runSimctlWith(resolution.runner, args.slice(1), options)
             : Effect.succeed({
                 stdout: "",
-                stderr: "iOS Simulators on Linux need xsim.",
+                stderr: resolution.reason ?? "xtoolbox not found: install xtoolbox and xsim",
                 code: 127,
               }),
         ),
@@ -1250,131 +1268,138 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     xsim: XsimRunner,
     bridge: XsimServeSimBridgeHandle,
     cliPath: string,
-  ): DeviceHost.DeviceOperations => ({
-    list: listXsimDevices(xsim).pipe(Effect.map((devices) => ({ devices, detail: undefined }))),
-    boot: Effect.fn("LocalDeviceHost.xsimBoot")(function* (device) {
-      const sock = yield* resolveXsimServeSocket(xsimStateDir, device.id);
-      if (sock) return device.id;
-      const result = yield* runSimctlWith(xsim, ["boot", device.id], { timeoutMs: 120_000 });
-      if (result.code !== 0) {
-        return yield* new DeviceBootError({
-          hostId,
-          deviceId: device.id,
-          reason: result.code === 124 ? "timeout" : "launch_failed",
-          diagnostics: (
-            result.stderr.trim() ||
-            result.stdout.trim() ||
-            `simctl boot exited ${result.code}`
-          ).slice(0, 2_000),
-          cause: result,
-        });
-      }
-      return device.id;
-    }),
-    attach: Effect.fn("LocalDeviceHost.xsimAttach")(function* (device) {
-      const sock = yield* resolveXsimServeSocket(xsimStateDir, device.id);
-      if (sock) return;
-      const result = yield* runSimctlWith(xsim, ["boot", device.id], { timeoutMs: 120_000 });
-      if (result.code !== 0) {
-        return yield* new DeviceOperationError({
-          operation: "attach",
-          reason: "command_failed",
-          cause: new Error(result.stderr.trim() || result.stdout.trim() || "xsim attach failed"),
-        });
-      }
-    }),
-    standby: Effect.fn("LocalDeviceHost.xsimStandby")(function* (device) {
-      const result = yield* runSimctlWith(xsim, ["standby", device.id], { timeoutMs: 15_000 });
-      const alreadyOff = "Unable to standby device in current state";
-      if (
-        result.code === 0 ||
-        result.code === 149 ||
-        result.stderr.includes(alreadyOff) ||
-        result.stdout.includes(alreadyOff)
-      )
-        return;
-      return yield* new DeviceOperationError({
-        operation: "standby",
-        reason: "command_failed",
-        exitCode: result.code,
-        cause: result,
-      });
-    }),
-    shutdown: (device) =>
-      runSimctlWith(xsim, ["shutdown", device.id], { timeoutMs: 30_000 }).pipe(
-        Effect.flatMap((result) =>
-          result.code === 0
-            ? Effect.void
-            : Effect.fail(
-                new DeviceOperationError({
-                  operation: "shutdown",
-                  reason: "command_failed",
-                  cause: new Error(
-                    result.stderr.trim() || result.stdout.trim() || "xsim shutdown failed",
-                  ),
-                }),
-              ),
-        ),
-      ),
-    screenshot: Effect.fn("LocalDeviceHost.xsimScreenshot")(function* (device) {
-      const sock = yield* resolveXsimServeSocket(xsimStateDir, device.id);
-      if (sock) {
-        const direct = yield* Effect.tryPromise({
-          try: () => xsimUnixRequest(sock, { path: "/screenshot.png" }),
-          catch: (cause) =>
-            new DeviceOperationError({ operation: "screenshot", reason: "request_failed", cause }),
-        }).pipe(Effect.option);
-        if (Option.isSome(direct) && direct.value.status === 200) {
-          return new Uint8Array(direct.value.body);
-        }
-      }
-      const tempFile = yield* fs
-        .makeTempFile({ prefix: "pearcode-xsim-shot-", suffix: ".png" })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new DeviceOperationError({
-                operation: "screenshot",
-                reason: "command_failed",
-                cause,
-              }),
-          ),
-        );
-      return yield* Effect.gen(function* () {
-        const result = yield* runSimctlWith(
-          xsim,
-          ["io", device.id, "screenshot", "--type=png", tempFile],
-          { timeoutMs: 20_000 },
-        );
+  ): DeviceHost.DeviceOperations => {
+    const xsimEnv = xsimEffectiveEnv(xsim.kind);
+    return {
+      list: listXsimDevices(xsim).pipe(Effect.map((devices) => ({ devices, detail: undefined }))),
+      boot: Effect.fn("LocalDeviceHost.xsimBoot")(function* (device) {
+        const sock = yield* resolveXsimServeSocket(xsimEnv.stateDir, device.id);
+        if (sock) return device.id;
+        const result = yield* runSimctlWith(xsim, ["boot", device.id], { timeoutMs: 300_000 });
         if (result.code !== 0) {
-          return yield* new DeviceOperationError({
-            operation: "screenshot",
-            reason: "command_failed",
-            cause: new Error(
-              result.stderr.trim() || result.stdout.trim() || "xsim screenshot failed",
-            ),
+          return yield* new DeviceBootError({
+            hostId,
+            deviceId: device.id,
+            reason: result.code === 124 ? "timeout" : "launch_failed",
+            diagnostics: (
+              result.stderr.trim() ||
+              result.stdout.trim() ||
+              `simctl boot exited ${result.code}`
+            ).slice(0, 2_000),
+            cause: result,
           });
         }
-        return yield* fs.readFile(tempFile).pipe(
-          Effect.mapError(
-            (cause) =>
+        return device.id;
+      }),
+      attach: Effect.fn("LocalDeviceHost.xsimAttach")(function* (device) {
+        const sock = yield* resolveXsimServeSocket(xsimEnv.stateDir, device.id);
+        if (sock) return;
+        const result = yield* runSimctlWith(xsim, ["boot", device.id], { timeoutMs: 300_000 });
+        if (result.code !== 0) {
+          return yield* new DeviceOperationError({
+            operation: "attach",
+            reason: "command_failed",
+            cause: new Error(result.stderr.trim() || result.stdout.trim() || "xsim attach failed"),
+          });
+        }
+      }),
+      standby: Effect.fn("LocalDeviceHost.xsimStandby")(function* (device) {
+        const result = yield* runSimctlWith(xsim, ["standby", device.id], { timeoutMs: 15_000 });
+        const alreadyOff = "Unable to standby device in current state";
+        if (
+          result.code === 0 ||
+          result.code === 149 ||
+          result.stderr.includes(alreadyOff) ||
+          result.stdout.includes(alreadyOff)
+        )
+          return;
+        return yield* new DeviceOperationError({
+          operation: "standby",
+          reason: "command_failed",
+          exitCode: result.code,
+          cause: result,
+        });
+      }),
+      shutdown: (device) =>
+        runSimctlWith(xsim, ["shutdown", device.id], { timeoutMs: 30_000 }).pipe(
+          Effect.flatMap((result) =>
+            result.code === 0
+              ? Effect.void
+              : Effect.fail(
+                  new DeviceOperationError({
+                    operation: "shutdown",
+                    reason: "command_failed",
+                    cause: new Error(
+                      result.stderr.trim() || result.stdout.trim() || "xsim shutdown failed",
+                    ),
+                  }),
+                ),
+          ),
+        ),
+      screenshot: Effect.fn("LocalDeviceHost.xsimScreenshot")(function* (device) {
+        const sock = yield* resolveXsimServeSocket(xsimEnv.stateDir, device.id);
+        if (sock) {
+          const direct = yield* Effect.tryPromise({
+            try: () => xsimUnixRequest(sock, { path: "/screenshot.png" }),
+            catch: (cause) =>
               new DeviceOperationError({
                 operation: "screenshot",
-                reason: "command_failed",
+                reason: "request_failed",
                 cause,
               }),
-          ),
-        );
-      }).pipe(Effect.ensuring(fs.remove(tempFile, { force: true }).pipe(Effect.ignore)));
-    }),
-    agentEndpoint: (deviceId) =>
-      Effect.succeed({
-        baseUrl: bridge.origin,
-        token: bridge.token,
-        agentDeviceId: deviceId,
-        entryPath: cliPath,
+          }).pipe(Effect.option);
+          if (Option.isSome(direct) && direct.value.status === 200) {
+            return new Uint8Array(direct.value.body);
+          }
+        }
+        const tempFile = yield* fs
+          .makeTempFile({ prefix: "pearcode-xsim-shot-", suffix: ".png" })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new DeviceOperationError({
+                  operation: "screenshot",
+                  reason: "command_failed",
+                  cause,
+                }),
+            ),
+          );
+        return yield* Effect.gen(function* () {
+          const result = yield* runSimctlWith(
+            xsim,
+            ["io", device.id, "screenshot", "--type=png", tempFile],
+            { timeoutMs: 20_000 },
+          );
+          if (result.code !== 0) {
+            return yield* new DeviceOperationError({
+              operation: "screenshot",
+              reason: "command_failed",
+              cause: new Error(
+                result.stderr.trim() || result.stdout.trim() || "xsim screenshot failed",
+              ),
+            });
+          }
+          return yield* fs.readFile(tempFile).pipe(
+            Effect.mapError(
+              (cause) =>
+                new DeviceOperationError({
+                  operation: "screenshot",
+                  reason: "command_failed",
+                  cause,
+                }),
+            ),
+          );
+        }).pipe(Effect.ensuring(fs.remove(tempFile, { force: true }).pipe(Effect.ignore)));
       }),
-  });
+      agentEndpoint: (deviceId) =>
+        Effect.succeed({
+          baseUrl: bridge.origin,
+          token: bridge.token,
+          agentDeviceId: deviceId,
+          entryPath: cliPath,
+        }),
+    };
+  };
 
   const isKnownIosDevice = Effect.fn("LocalDeviceHost.isKnownIosDevice")(function* (
     xsim: XsimRunner,
@@ -1447,8 +1472,49 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
           });
         },
         devices: {
-          list: Effect.all([xsimOps.list, hubOps.list], { concurrency: 2 }).pipe(
-            Effect.map(([iosList, androidList]) => ({
+          list: Effect.gen(function* () {
+            const [iosResult, androidResult] = yield* Effect.all(
+              [Effect.result(xsimOps.list), Effect.result(hubOps.list)],
+              { concurrency: 2 },
+            );
+            if (iosResult._tag === "Failure") {
+              if (androidResult._tag === "Failure") {
+                return yield* iosResult.failure;
+              }
+              const androidList = androidResult.success;
+              const iosFailureDetail =
+                iosResult.failure.cause instanceof Error && iosResult.failure.cause.message.trim()
+                  ? iosResult.failure.cause.message.trim()
+                  : iosResult.failure.message;
+              return {
+                devices: androidList.devices.filter((device) => device.platform !== "ios"),
+                detail:
+                  [iosFailureDetail, androidList.detail].filter(Boolean).join(" ") || undefined,
+                ...(androidList.androidDiscoveryIncomplete !== undefined
+                  ? { androidDiscoveryIncomplete: androidList.androidDiscoveryIncomplete }
+                  : {}),
+                incompletePlatforms: Array.from(
+                  new Set<DevicePlatform>([...(androidList.incompletePlatforms ?? []), "ios"]),
+                ),
+              };
+            }
+            if (androidResult._tag === "Failure") {
+              const iosList = iosResult.success;
+              const androidFailureDetail =
+                androidResult.failure.cause instanceof Error &&
+                androidResult.failure.cause.message.trim()
+                  ? androidResult.failure.cause.message.trim()
+                  : androidResult.failure.message;
+              return {
+                devices: iosList.devices,
+                detail:
+                  [iosList.detail, androidFailureDetail].filter(Boolean).join(" ") || undefined,
+                incompletePlatforms: ["android"] satisfies ReadonlyArray<DevicePlatform>,
+              };
+            }
+            const iosList = iosResult.success;
+            const androidList = androidResult.success;
+            return {
               devices: [
                 ...iosList.devices,
                 ...androidList.devices.filter((device) => device.platform !== "ios"),
@@ -1460,8 +1526,8 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
               ...(androidList.incompletePlatforms !== undefined
                 ? { incompletePlatforms: androidList.incompletePlatforms }
                 : {}),
-            })),
-          ),
+            };
+          }),
           boot: (device, context) =>
             device.platform === "ios"
               ? xsimOps.boot(device, context)

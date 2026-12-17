@@ -36,9 +36,11 @@ import { formatEnvironmentQueryError } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { DeviceLoadingView } from "./DeviceLoadingView";
 import {
+  CreateIosSimulatorAction,
   DeviceSetup,
   deviceHubReadiness,
   incompleteListings,
+  iosSimulatorCreationTarget,
   isAndroidDiscoveryUncertain,
 } from "./DeviceSetup";
 import { DeviceWorkspace } from "./DeviceWorkspace";
@@ -461,6 +463,13 @@ export function DevicePanel(props: {
                       </section>
                     ))}
                   </div>
+                ) : null}
+                {hostReady && iosSimulatorCreationTarget(state) ? (
+                  <CreateIosSimulatorAction
+                    environmentId={environmentId}
+                    state={state}
+                    align={grouped.length === 0 ? "center" : "start"}
+                  />
                 ) : null}
                 {hostReady &&
                 !isAndroidDiscoveryUncertain(state) &&

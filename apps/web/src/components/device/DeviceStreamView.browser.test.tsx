@@ -148,3 +148,160 @@ it.each(["pointerup"])(
     ]);
   },
 );
+
+it("forwards Ctrl+V and Shift+Insert clipboard pastes on avcc iOS sessions", async () => {
+  const registry = AtomRegistry.make();
+  const sentFrames: Array<[number, unknown]> = [];
+  const decoderStub = stubGlobal(
+    "VideoDecoder",
+    class {
+      state = "configured";
+      decodeQueueSize = 0;
+      configure = vi.fn();
+      decode = vi.fn();
+      close = vi.fn();
+    },
+  );
+  const chunkStub = stubGlobal("EncodedVideoChunk", vi.fn());
+  const fetchStub = stubGlobal("fetch", (url: string) => {
+    if (url.includes("stream-settings")) {
+      return Promise.resolve(Response.json({ streamSettings: { transport: "http" } }));
+    }
+    if (url.includes("stream.avcc")) {
+      return new Promise<Response>(() => {});
+    }
+    return Promise.resolve(new Response("ok"));
+  });
+  let openSocket!: (socket: { onmessage?: (event: { data: ArrayBuffer }) => void }) => void;
+  const socketOpened = new Promise<{ onmessage?: (event: { data: ArrayBuffer }) => void }>(
+    (resolve) => {
+      openSocket = resolve;
+    },
+  );
+  const wsStub = stubGlobal(
+    "WebSocket",
+    class {
+      static OPEN = 1;
+      readyState = 1;
+      constructor() {
+        openSocket(this);
+      }
+      onmessage?: (event: { data: ArrayBuffer }) => void;
+      send(message: string | Uint8Array) {
+        if (typeof message !== "string") {
+          const tag = message[0]!;
+          const body =
+            message.byteLength > 1
+              ? JSON.parse(new TextDecoder().decode(message.subarray(1)))
+              : null;
+          sentFrames.push([tag, body]);
+        }
+      }
+      close() {}
+    },
+  );
+
+  try {
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <div style={{ width: 400, height: 800 }}>{view()}</div>
+      </RegistryContext.Provider>,
+      options,
+    );
+    await act(async () => {
+      const sock = await socketOpened;
+      const json = new TextEncoder().encode(
+        JSON.stringify({
+          width: 400,
+          height: 800,
+          orientation: "portrait",
+          inputUnavailable: false,
+        }),
+      );
+      const config = new Uint8Array(1 + json.length);
+      config[0] = 0x82;
+      config.set(json, 1);
+      sock.onmessage?.({ data: Uint8Array.of(0x83).buffer });
+      sock.onmessage?.({ data: config.buffer });
+    });
+    await expect.element(screen.getByText("Input connected", { exact: true })).toBeVisible();
+
+    const surface = screen.container.querySelector("[tabindex='0']") as HTMLElement;
+    expect(surface).not.toBeNull();
+
+    // Ctrl+V: hold ControlLeft, press v (not prevented so browser fires paste), then paste
+    surface.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Control",
+        code: "ControlLeft",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    const ctrlV = new KeyboardEvent("keydown", {
+      key: "v",
+      code: "KeyV",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    surface.dispatchEvent(ctrlV);
+    expect(ctrlV.defaultPrevented).toBe(false);
+
+    const dt1 = new DataTransfer();
+    dt1.setData("text/plain", "hello ctrl-v\nこんにちは");
+    const paste1 = new ClipboardEvent("paste", {
+      clipboardData: dt1,
+      bubbles: true,
+      cancelable: true,
+    });
+    surface.dispatchEvent(paste1);
+    expect(paste1.defaultPrevented).toBe(true);
+
+    // Shift+Insert: hold ShiftLeft, press Insert (not prevented), then paste
+    surface.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Shift",
+        code: "ShiftLeft",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    const shiftIns = new KeyboardEvent("keydown", {
+      key: "Insert",
+      code: "Insert",
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    surface.dispatchEvent(shiftIns);
+    expect(shiftIns.defaultPrevented).toBe(false);
+
+    const dt2 = new DataTransfer();
+    dt2.setData("text/plain", "shift insert text");
+    surface.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: dt2,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+
+    expect(sentFrames).toEqual([
+      [0x06, { type: "down", usage: 0xe0 }],
+      [0x06, { type: "up", usage: 0xe0 }],
+      [0x08, { text: "hello ctrl-v\nこんにちは" }],
+      [0x06, { type: "down", usage: 0xe1 }],
+      [0x06, { type: "up", usage: 0xe1 }],
+      [0x08, { text: "shift insert text" }],
+    ]);
+  } finally {
+    registry.dispose();
+    wsStub[Symbol.dispose]();
+    fetchStub[Symbol.dispose]();
+    chunkStub[Symbol.dispose]();
+    decoderStub[Symbol.dispose]();
+  }
+});

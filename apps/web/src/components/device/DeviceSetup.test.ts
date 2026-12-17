@@ -1,7 +1,7 @@
 import type { DeviceServiceState } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { deviceHubReadiness, platformSetupStatus } from "./DeviceSetup";
+import { deviceHubReadiness, iosSimulatorCreationTarget, platformSetupStatus } from "./DeviceSetup";
 
 const deviceState = (overrides: Partial<DeviceServiceState> = {}): DeviceServiceState => ({
   hosts: [
@@ -93,7 +93,11 @@ describe("device setup guidance", () => {
     expect(platformSetupStatus(emptyXsim, "ios")).toEqual({
       ready: false,
       message:
-        "xsim is installed, but no iOS Simulator device was found. Create one with xsim simctl create, or check XSIM_STATE_DIR / xtoolbox.",
+        "xsim is installed, but no iOS Simulator device was found. Create one below, or check XSIM_STATE_DIR / xtoolbox.",
+    });
+    expect(iosSimulatorCreationTarget(emptyXsim)).toEqual({
+      hostId: "local",
+      runtime: "xsim",
     });
 
     const readyXsim = deviceState({
@@ -114,6 +118,7 @@ describe("device setup guidance", () => {
       ready: true,
       message: "xsim and iOS Simulator are available.",
     });
+    expect(iosSimulatorCreationTarget(readyXsim)).toBeNull();
 
     const remoteXsim = deviceState({
       hostStatus: "idle",

@@ -15,13 +15,26 @@ import { DevicePanel } from "./DevicePanel";
 import "~/index.css";
 
 type CommandResult =
-  | { _tag: "Success"; value: { hostId: string; deviceId: string } }
+  | {
+      _tag: "Success";
+      value:
+        | { hostId: string; deviceId: string }
+        | {
+            status: "created";
+            hostId: string;
+            deviceId: string;
+            name: string;
+            runtimeVersion: string;
+          }
+        | { status: "missing_runtime"; hostId: string; runtime: "xcode" | "xsim" };
+    }
   | { _tag: "Failure"; cause: unknown };
 const mocks = vi.hoisted(() => ({
   open: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   close: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   list: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   shutdown: vi.fn<(request: unknown) => Promise<CommandResult>>(),
+  createIosSimulator: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   openDevice: vi.fn(),
   closeSurface: vi.fn(),
 }));
@@ -68,7 +81,13 @@ vi.mock("~/state/device", async () => {
   const Effect = await import("effect/Effect");
   const { AsyncResult, Atom } = await import("effect/reactivity");
   return {
-    deviceEnvironment: { list: "list", open: "open", close: "close", shutdown: "shutdown" },
+    deviceEnvironment: {
+      list: "list",
+      open: "open",
+      close: "close",
+      shutdown: "shutdown",
+      createIosSimulator: "createIosSimulator",
+    },
     deviceHostProbeAtom: Atom.family((environmentId: string) =>
       Atom.make(() => Effect.promise(() => mocks.list({ environmentId, input: {} }))),
     ),
@@ -86,7 +105,9 @@ vi.mock("~/state/use-atom-command", () => ({
           ? mocks.list
           : command === "shutdown"
             ? mocks.shutdown
-            : () => Promise.resolve({ _tag: "Success", value: {} }),
+            : command === "createIosSimulator"
+              ? mocks.createIosSimulator
+              : () => Promise.resolve({ _tag: "Success", value: {} }),
 }));
 vi.mock("~/state/query", () => ({ formatEnvironmentQueryError: () => "Device failed" }));
 vi.mock("~/rightPanelStore", () => ({
@@ -245,5 +266,43 @@ describe("DevicePanel stopping devices", () => {
     await vi.waitFor(() =>
       expect(mocks.shutdown.mock.calls).toEqual([shutdownOf(runningPhone), shutdownOf(tablet)]),
     );
+  });
+
+  it("offers runnable Create iPhone simulator action on empty iOS hosts and displays xtoolbox guidance when runtime is missing", async () => {
+    setup();
+    currentState = {
+      ...deviceState,
+      hosts: [
+        {
+          id: "local",
+          kind: "local",
+          label: "Linux box",
+          platforms: [{ platform: "ios", available: true, runtime: "xsim" }],
+          hubInstalled: true,
+          agentDeviceInstalled: true,
+        },
+      ],
+      devices: [],
+      sessions: [],
+    };
+    mocks.createIosSimulator.mockResolvedValueOnce({
+      _tag: "Success",
+      value: { status: "missing_runtime", hostId: "local", runtime: "xsim" },
+    });
+
+    await using screen = await render(devicePanel(threadA), { container });
+    const createButton = screen.getByRole("button", { name: "Create iPhone simulator" });
+    await expect.element(createButton).toBeVisible();
+    await createButton.click();
+
+    await vi.waitFor(() =>
+      expect(mocks.createIosSimulator.mock.calls).toEqual([
+        [{ environmentId: threadA.environmentId, input: { hostId: "local" } }],
+      ]),
+    );
+    await expect
+      .element(screen.getByText(/xtoolbox apple download <ver> --kind simulator/))
+      .toBeVisible();
+    await expect.element(screen.getByText(/xtoolbox simctl runtime add <dmg>/)).toBeVisible();
   });
 });

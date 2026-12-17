@@ -1,7 +1,13 @@
 import { DeviceHostUpdates } from "./DeviceHostUpdates";
-import type { DevicePlatform, DeviceServiceState, EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
+  type DeviceHostId,
+  type DevicePlatform,
+  type DeviceServiceState,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 import { Check, CircleAlert } from "lucide-react";
-import { AuthSettingsWriteScope } from "@t3tools/contracts";
 import { useAtomMount } from "@effect/atom-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
@@ -12,8 +18,13 @@ import { WizardHeader, WizardPanel, WizardSteps, WizardFooter } from "~/componen
 import { Spinner } from "~/components/ui/spinner";
 import { Switch } from "~/components/ui/switch";
 import { deviceEnvironment, deviceHostProbeAtom, NO_DEVICE_PROBE_ATOM } from "~/state/device";
+import { formatEnvironmentQueryError } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
+import {
+  readEnvironmentScope,
+  useEnvironmentScope,
+  useEnvironmentScopeDenied,
+} from "~/state/session";
 import { cn } from "~/lib/utils";
 import { m, type MessageResolver } from "~/i18n/messages";
 
@@ -149,7 +160,7 @@ export function platformSetupStatus(
           ? usesXsim
             ? resolve(
                 msg(
-                  "xsim is installed, but no iOS Simulator device was found. Create one with xsim simctl create, or check XSIM_STATE_DIR / xtoolbox.",
+                  "xsim is installed, but no iOS Simulator device was found. Create one below, or check XSIM_STATE_DIR / xtoolbox.",
                 ),
               )
             : resolve(
@@ -268,6 +279,7 @@ export function DeviceSetup(props: {
               <T>Check simulator support</T>
             </h3>
             <DevicePlatformSetup
+              environmentId={props.environmentId}
               state={props.state}
               checking={pending === "check"}
               disabled={!enabled || busy || pending !== null}
@@ -372,7 +384,124 @@ export function DeviceHubSetupStatus({
   );
 }
 
+export function iosSimulatorCreationTarget(state: DeviceServiceState): {
+  readonly hostId: DeviceHostId;
+  readonly runtime: "xcode" | "xsim";
+} | null {
+  if (state.devices.some((device) => device.platform === "ios")) return null;
+  const readyHosts = state.hosts.filter((host) => {
+    if (host.kind !== "local" && host.kind !== "ssh") return false;
+    const ready =
+      state.hostStatuses[host.id]?.status === "ready" ||
+      (host.kind === "local" && state.hostStatus === "ready");
+    if (!ready) return false;
+    if (state.hostStatuses[host.id]?.incompletePlatforms?.includes("ios")) return false;
+    return true;
+  });
+  for (const host of readyHosts) {
+    const ios = host.platforms.find(
+      (platform) => platform.platform === "ios" && platform.available,
+    );
+    if (ios) {
+      return { hostId: host.id, runtime: ios.runtime ?? "xcode" };
+    }
+  }
+  return null;
+}
+
+export function CreateIosSimulatorAction(props: {
+  readonly environmentId: EnvironmentId;
+  readonly state: DeviceServiceState;
+  readonly disabled?: boolean;
+  readonly align?: "start" | "center";
+  readonly size?: "sm" | "compact";
+}) {
+  const target = iosSimulatorCreationTarget(props.state);
+  const gt = useGT();
+  const createIosSimulator = useAtomCommand(deviceEnvironment.createIosSimulator, {
+    reportFailure: false,
+  });
+  const createDenied = useEnvironmentScopeDenied(
+    props.environmentId,
+    AuthOrchestrationOperateScope,
+  );
+  const [pending, setPending] = useState(false);
+  const [missingRuntime, setMissingRuntime] = useState<"xcode" | "xsim" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!target) return null;
+
+  const handleCreate = () => {
+    if (pending || props.disabled || createDenied) return;
+    setPending(true);
+    setMissingRuntime(null);
+    setError(null);
+    void createIosSimulator({
+      environmentId: props.environmentId,
+      input: { hostId: target.hostId },
+    })
+      .then((result) => {
+        if (result._tag === "Failure") {
+          setError(formatEnvironmentQueryError(result.cause));
+          return;
+        }
+        if (result.value.status === "missing_runtime") {
+          setMissingRuntime(result.value.runtime);
+        }
+      })
+      .finally(() => setPending(false));
+  };
+
+  const centered = props.align === "center";
+  return (
+    <div
+      className={cn(
+        "flex flex-col gap-2",
+        centered ? "items-center text-center" : "items-start text-left",
+      )}
+    >
+      <Button
+        size={props.size ?? "sm"}
+        variant="outline"
+        disabled={pending || props.disabled || createDenied}
+        onClick={handleCreate}
+      >
+        {pending ? <Spinner size="xs" /> : null}
+        {pending ? gt`Creating iPhone simulator…` : gt`Create iPhone simulator`}
+      </Button>
+      {missingRuntime === "xsim" ? (
+        <p className="max-w-sm text-xs text-muted-foreground">
+          <T>
+            No iOS simulator runtime is installed. Download one with{" "}
+            <code className="rounded bg-muted px-1 py-px font-mono text-2xs text-foreground">
+              <Var>{"xtoolbox apple download <ver> --kind simulator"}</Var>
+            </code>{" "}
+            and stage it with{" "}
+            <code className="rounded bg-muted px-1 py-px font-mono text-2xs text-foreground">
+              <Var>{"xtoolbox simctl runtime add <dmg>"}</Var>
+            </code>
+            , then try again.
+          </T>
+        </p>
+      ) : missingRuntime === "xcode" ? (
+        <p className="max-w-sm text-xs text-muted-foreground">
+          <T>
+            No iOS simulator runtime is installed. Install an iOS runtime in Xcode Settings →
+            Components, then try again.
+          </T>
+        </p>
+      ) : null}
+      {error ? (
+        <p role="alert" className="max-w-sm text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function DevicePlatformSetup(props: {
+  readonly environmentId: EnvironmentId;
   readonly state: DeviceServiceState;
   readonly checking: boolean;
   readonly disabled: boolean;
@@ -388,10 +517,18 @@ function DevicePlatformSetup(props: {
       <p className="text-xs text-muted-foreground">
         <T>You can use either platform. Fixing a missing platform does not block the other one.</T>
       </p>
-      <Button size="compact" variant="outline" disabled={props.disabled} onClick={props.onCheck}>
-        {props.checking ? <Spinner size="xs" /> : null}
-        {props.checking ? gt`Checking…` : gt`Check again`}
-      </Button>
+      <div className="flex flex-wrap items-start gap-2">
+        <Button size="compact" variant="outline" disabled={props.disabled} onClick={props.onCheck}>
+          {props.checking ? <Spinner size="xs" /> : null}
+          {props.checking ? gt`Checking…` : gt`Check again`}
+        </Button>
+        <CreateIosSimulatorAction
+          environmentId={props.environmentId}
+          state={props.state}
+          disabled={props.disabled}
+          size="compact"
+        />
+      </div>
     </div>
   );
 }

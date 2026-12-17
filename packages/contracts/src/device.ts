@@ -371,6 +371,27 @@ export const DeviceShutdownInput = Schema.Struct({
 });
 export type DeviceShutdownInput = typeof DeviceShutdownInput.Type;
 
+export const DeviceCreateIosSimulatorInput = Schema.Struct({
+  hostId: Schema.optional(DeviceHostId),
+});
+export type DeviceCreateIosSimulatorInput = typeof DeviceCreateIosSimulatorInput.Type;
+
+export const DeviceCreateIosSimulatorResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("created"),
+    hostId: DeviceHostId,
+    deviceId: DeviceId,
+    name: TrimmedNonEmptyString,
+    runtimeVersion: Schema.String,
+  }),
+  Schema.Struct({
+    status: Schema.Literal("missing_runtime"),
+    hostId: DeviceHostId,
+    runtime: Schema.Literals(["xcode", "xsim"]),
+  }),
+]);
+export type DeviceCreateIosSimulatorResult = typeof DeviceCreateIosSimulatorResult.Type;
+
 export const DeviceAppearance = Schema.Literals(["light", "dark"]);
 export type DeviceAppearance = typeof DeviceAppearance.Type;
 

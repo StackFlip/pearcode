@@ -2,6 +2,8 @@ import {
   type DeviceActionInput,
   type DeviceCloseInput,
   type DeviceConfigureInput,
+  type DeviceCreateIosSimulatorInput,
+  type DeviceCreateIosSimulatorResult,
   type DeviceDetail,
   type DeviceDetailInput,
   type DeviceError,
@@ -84,6 +86,13 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeExpoApi } from "./ExpoApi.ts";
 import * as Exit from "effect/Exit";
 import * as LocalDeviceHost from "./LocalDeviceHost.ts";
+import {
+  formatRuntimeVersion,
+  parseSimctlDeviceTypesJson,
+  parseSimctlRuntimesJson,
+  pickUniqueSimulatorName,
+  selectDefaultIosRuntimeAndPhone,
+} from "./XsimRuntime.ts";
 
 export const DEVICE_HUB_ROUTE_PREFIX = "/api/device-hub";
 
@@ -248,6 +257,9 @@ export class DeviceService extends Context.Service<
     readonly shutdown: (input: DeviceShutdownInput) => Effect.Effect<void, DeviceError>;
     readonly detail: (input: DeviceDetailInput) => Effect.Effect<DeviceDetail, DeviceError>;
     readonly action: (input: DeviceActionInput) => Effect.Effect<DeviceDetail, DeviceError>;
+    readonly createIosSimulator: (
+      input: DeviceCreateIosSimulatorInput,
+    ) => Effect.Effect<DeviceCreateIosSimulatorResult, DeviceError>;
     readonly screenshot: (input: {
       readonly hostId?: DeviceHostId | undefined;
       readonly deviceId: DeviceId;
@@ -1261,6 +1273,138 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     },
   );
 
+  const resolveIosCreateHost = Effect.fn("DeviceService.resolveIosCreateHost")(function* (
+    hostId: DeviceHostId | undefined,
+  ) {
+    if (hostId !== undefined) return yield* resolveHost(hostId);
+    for (const candidate of hosts.values()) {
+      const candidateSummary = yield* candidate.summary;
+      if (candidateSummary.kind !== "local" && candidateSummary.kind !== "ssh") continue;
+      if (
+        candidateSummary.platforms.some(
+          (platform) => platform.platform === "ios" && platform.available,
+        )
+      ) {
+        return candidate;
+      }
+    }
+    return yield* resolveHost(undefined);
+  });
+
+  const createIosSimulator: DeviceService["Service"]["createIosSimulator"] = Effect.fn(
+    "DeviceService.createIosSimulator",
+  )(function* (input) {
+    const host = yield* resolveIosCreateHost(input.hostId);
+    const hostSummary = yield* host.summary;
+    const iosPlatform = hostSummary.platforms.find((platform) => platform.platform === "ios");
+    if (!iosPlatform || !iosPlatform.available) {
+      return yield* new DevicePlatformUnavailableError({
+        hostId: host.id,
+        platform: "ios",
+        reason: iosPlatform?.reason ?? "iOS Simulator support is not available on this host.",
+      });
+    }
+    const ready = yield* readiness(host.id);
+    const [runtimesResult, deviceTypesResult] = yield* Effect.all(
+      [
+        ready.run("xcrun", ["simctl", "list", "runtimes", "--json"], { timeoutMs: 20_000 }),
+        ready.run("xcrun", ["simctl", "list", "devicetypes", "--json"], { timeoutMs: 20_000 }),
+      ],
+      { concurrency: 2 },
+    );
+    if (runtimesResult.code !== 0) {
+      return yield* new DeviceOperationError({
+        operation: "list iOS runtimes",
+        reason: "command_failed",
+        exitCode: runtimesResult.code,
+        cause: new Error(
+          runtimesResult.stderr.trim() ||
+            runtimesResult.stdout.trim() ||
+            "simctl list runtimes failed",
+        ),
+      });
+    }
+    const runtimes = yield* parseSimctlRuntimesJson(runtimesResult.stdout).pipe(
+      Effect.mapError(
+        (cause) =>
+          new DeviceOperationError({
+            operation: "parse iOS runtimes",
+            reason: "invalid_payload",
+            cause,
+          }),
+      ),
+    );
+    const deviceTypes =
+      deviceTypesResult.code === 0
+        ? yield* parseSimctlDeviceTypesJson(deviceTypesResult.stdout).pipe(
+            Effect.mapError(
+              (cause) =>
+                new DeviceOperationError({
+                  operation: "parse iOS device types",
+                  reason: "invalid_payload",
+                  cause,
+                }),
+            ),
+          )
+        : [];
+    const selection = selectDefaultIosRuntimeAndPhone(runtimes, deviceTypes);
+    if (!selection) {
+      if (deviceTypesResult.code !== 0 && runtimes.length > 0) {
+        return yield* new DeviceOperationError({
+          operation: "list iOS device types",
+          reason: "command_failed",
+          exitCode: deviceTypesResult.code,
+          cause: new Error(
+            deviceTypesResult.stderr.trim() ||
+              deviceTypesResult.stdout.trim() ||
+              "simctl list devicetypes failed",
+          ),
+        });
+      }
+      return {
+        status: "missing_runtime",
+        hostId: host.id,
+        runtime: iosPlatform.runtime ?? "xcode",
+      } as const;
+    }
+    const { state } = yield* SynchronizedRef.get(stateRef);
+    const existingNames = state.devices
+      .filter((device) => device.hostId === host.id && device.platform === "ios")
+      .map((device) => device.name);
+    const name = pickUniqueSimulatorName(selection.deviceType.name, existingNames);
+    const createResult = yield* ready.run(
+      "xcrun",
+      ["simctl", "create", name, selection.deviceType.identifier, selection.runtime.identifier],
+      { timeoutMs: 60_000 },
+    );
+    if (createResult.code !== 0) {
+      return yield* new DeviceOperationError({
+        operation: "create iOS simulator",
+        reason: "command_failed",
+        exitCode: createResult.code,
+        cause: new Error(
+          createResult.stderr.trim() || createResult.stdout.trim() || "simctl create failed",
+        ),
+      });
+    }
+    const createdUdid = createResult.stdout.trim().split(/\r?\n/)[0]?.trim() || "";
+    const refreshed = yield* refresh(ready);
+    const createdDevice = refreshed.devices.find(
+      (device) =>
+        device.hostId === host.id &&
+        device.platform === "ios" &&
+        ((createdUdid && device.id === createdUdid) || device.name === name),
+    );
+    const deviceId = createdDevice?.id ?? DeviceId.make(createdUdid || name);
+    return {
+      status: "created",
+      hostId: host.id,
+      deviceId,
+      name: createdDevice?.name ?? name,
+      runtimeVersion: selection.runtime.name || formatRuntimeVersion(selection.runtime.identifier),
+    } as const;
+  });
+
   const sessionsForThread: DeviceService["Service"]["sessionsForThread"] = (threadId) =>
     SynchronizedRef.get(stateRef).pipe(
       Effect.map(({ state }) => state.sessions.filter((session) => session.threadId === threadId)),
@@ -1543,6 +1687,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       shutdown,
       detail,
       action,
+      createIosSimulator,
       screenshot,
       locateDevice,
       locateSession,

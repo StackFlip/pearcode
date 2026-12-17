@@ -23,9 +23,15 @@ import {
   parseAvccAccessUnit,
   parseSimctlAxJson,
   parseSimctlDevicesJson,
+  parseSimctlDeviceTypesJson,
+  parseSimctlRuntimesJson,
+  pickUniqueSimulatorName,
+  resolveXsimEnv,
   resolveXsimRunner,
+  resolveXsimRunnerWithStatus,
   resolveXsimServeSocket,
   resolveXsimStateDir,
+  selectDefaultIosRuntimeAndPhone,
   simctlInvocation,
   XSIM_HARDWARE_BUTTON,
   XSIM_XSF0_CODEC_H264,
@@ -77,7 +83,11 @@ describe("XsimRuntime", () => {
             ),
           ),
         );
-        assert.deepEqual(resolved, { command: explicitBin, prefixArgs: [] });
+        assert.deepEqual(resolved, {
+          kind: "standalone",
+          command: explicitBin,
+          prefixArgs: [],
+        });
 
         const inv = simctlInvocation(resolved!, ["list", "devices", "--json"]);
         assert.deepEqual(inv, { command: explicitBin, args: ["list", "devices", "--json"] });
@@ -107,13 +117,206 @@ describe("XsimRuntime", () => {
             ),
           ),
         );
-        assert.deepEqual(resolved, { command: xtoolboxBin, prefixArgs: ["simctl"] });
+        assert.deepEqual(resolved, {
+          kind: "xtoolbox",
+          command: xtoolboxBin,
+          prefixArgs: ["simctl"],
+        });
         assert.deepEqual(simctlInvocation(resolved!, ["boot", "U1"]), {
           command: xtoolboxBin,
           args: ["simctl", "boot", "U1"],
         });
       }),
     ),
+  );
+
+  it.effect(
+    "probes standard xtoolbox install locations in install.sh order and prefers xtoolbox simctl",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const dir = yield* withTempDir("t3-xtoolbox-locations-");
+          const dataDir = NodePath.join(dir, "xtb-data");
+          const xdgDataHome = NodePath.join(dir, "xdg-data");
+          const homeDir = NodePath.join(dir, "home");
+          const standaloneDir = NodePath.join(dir, "standalone-bin");
+
+          const dataXtb = NodePath.join(dataDir, "bin", "xtoolbox");
+          const xdgXtb = NodePath.join(xdgDataHome, "xtoolbox", "bin", "xtoolbox");
+          const homeXtb = NodePath.join(homeDir, ".local", "share", "xtoolbox", "bin", "xtoolbox");
+          const standaloneXsim = NodePath.join(standaloneDir, "xsim");
+          const managedXsim = NodePath.join(dir, "managed-xsim");
+
+          for (const p of [dataXtb, xdgXtb, homeXtb, standaloneXsim, managedXsim]) {
+            NodeFS.mkdirSync(NodePath.dirname(p), { recursive: true });
+            NodeFS.writeFileSync(p, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+          }
+
+          const runnerLayer = Layer.succeed(ProcessRunner.ProcessRunner, {
+            run: (opts) =>
+              Effect.succeed(
+                opts.command === dataXtb && opts.args[0] === "which"
+                  ? makeRunOutput(0, `${managedXsim}\n`)
+                  : opts.command === xdgXtb && opts.args[0] === "which"
+                    ? makeRunOutput(0, `${managedXsim}\n`)
+                    : opts.command === homeXtb && opts.args[0] === "which"
+                      ? makeRunOutput(0, `${managedXsim}\n`)
+                      : makeRunOutput(1),
+              ),
+          });
+
+          const viaDataDir = yield* resolveXsimRunnerWithStatus().pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.succeed(HostProcess.Platform, "linux"),
+                Layer.succeed(HostProcess.Environment, {
+                  XTOOLBOX_DATA_DIR: dataDir,
+                  XDG_DATA_HOME: xdgDataHome,
+                  HOME: homeDir,
+                  PATH: standaloneDir,
+                }),
+                runnerLayer,
+              ),
+            ),
+          );
+          assert.deepEqual(viaDataDir, {
+            runner: { kind: "xtoolbox", command: dataXtb, prefixArgs: ["simctl"] },
+            reason: null,
+          });
+
+          const viaXdg = yield* resolveXsimRunnerWithStatus().pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.succeed(HostProcess.Platform, "linux"),
+                Layer.succeed(HostProcess.Environment, {
+                  XDG_DATA_HOME: xdgDataHome,
+                  HOME: homeDir,
+                  PATH: standaloneDir,
+                }),
+                runnerLayer,
+              ),
+            ),
+          );
+          assert.deepEqual(viaXdg, {
+            runner: { kind: "xtoolbox", command: xdgXtb, prefixArgs: ["simctl"] },
+            reason: null,
+          });
+
+          const viaHomeDefault = yield* resolveXsimRunnerWithStatus({
+            homeDirectory: homeDir,
+          }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.succeed(HostProcess.Platform, "linux"),
+                Layer.succeed(HostProcess.Environment, { PATH: standaloneDir }),
+                runnerLayer,
+              ),
+            ),
+          );
+          assert.deepEqual(viaHomeDefault, {
+            runner: { kind: "xtoolbox", command: homeXtb, prefixArgs: ["simctl"] },
+            reason: null,
+          });
+        }),
+      ),
+  );
+
+  it.effect(
+    "excludes unresolved xtoolbox shims and splits missing-xsim vs missing-xtoolbox messages",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const dir = yield* withTempDir("t3-xtoolbox-shims-");
+          const homeDir = NodePath.join(dir, "home");
+          const pathBin = NodePath.join(dir, "bin");
+          const xtbBin = NodePath.join(homeDir, ".local", "share", "xtoolbox", "bin", "xtoolbox");
+          const symlinkXsim = NodePath.join(pathBin, "xsim");
+          const wrapperXsim = NodePath.join(pathBin, "xsim-simctl");
+          const emptyPath = NodePath.join(dir, "empty-bin");
+
+          NodeFS.mkdirSync(NodePath.dirname(xtbBin), { recursive: true });
+          NodeFS.mkdirSync(pathBin, { recursive: true });
+          NodeFS.mkdirSync(emptyPath, { recursive: true });
+          NodeFS.writeFileSync(xtbBin, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+          NodeFS.symlinkSync(xtbBin, symlinkXsim);
+          NodeFS.writeFileSync(wrapperXsim, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+
+          const runnerLayer = Layer.succeed(ProcessRunner.ProcessRunner, {
+            run: (opts) =>
+              Effect.succeed(
+                opts.command === wrapperXsim && opts.args[0] === "help"
+                  ? makeRunOutput(1, "", "xsim is not installed — run xtoolbox install xsim")
+                  : makeRunOutput(1, "", "not installed"),
+              ),
+          });
+
+          const withXtoolboxNoXsim = yield* resolveXsimRunnerWithStatus().pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.succeed(HostProcess.Platform, "linux"),
+                Layer.succeed(HostProcess.Environment, { HOME: homeDir, PATH: pathBin }),
+                runnerLayer,
+              ),
+            ),
+          );
+          assert.deepEqual(withXtoolboxNoXsim, {
+            runner: null,
+            reason: `xtoolbox found at ${xtbBin}, but the xsim component is not installed: run xtoolbox install xsim`,
+          });
+
+          const withoutXtoolbox = yield* resolveXsimRunnerWithStatus().pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.succeed(HostProcess.Platform, "linux"),
+                Layer.succeed(HostProcess.Environment, {
+                  HOME: NodePath.join(dir, "clean-home"),
+                  PATH: emptyPath,
+                }),
+                runnerLayer,
+              ),
+            ),
+          );
+          assert.deepEqual(withoutXtoolbox, {
+            runner: null,
+            reason: "xtoolbox not found: install xtoolbox and xsim",
+          });
+
+          // Standalone xsim on PATH still works when xtoolbox exists without xsim.
+          const standalonePath = NodePath.join(dir, "standalone-bin");
+          const realStandalone = NodePath.join(standalonePath, "xsim");
+          NodeFS.mkdirSync(standalonePath, { recursive: true });
+          NodeFS.writeFileSync(realStandalone, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+          const fallbackStandalone = yield* resolveXsimRunnerWithStatus().pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.succeed(HostProcess.Platform, "linux"),
+                Layer.succeed(HostProcess.Environment, {
+                  HOME: homeDir,
+                  PATH: `${pathBin}${NodePath.delimiter}${standalonePath}`,
+                }),
+                Layer.succeed(ProcessRunner.ProcessRunner, {
+                  run: (opts) =>
+                    Effect.succeed(
+                      opts.command === realStandalone && opts.args[0] === "help"
+                        ? makeRunOutput(0, "xsim usage")
+                        : opts.command === wrapperXsim && opts.args[0] === "help"
+                          ? makeRunOutput(
+                              1,
+                              "",
+                              "xsim is not installed — run xtoolbox install xsim",
+                            )
+                          : makeRunOutput(1, "", "not installed"),
+                    ),
+                }),
+              ),
+            ),
+          );
+          assert.deepEqual(fallbackStandalone, {
+            runner: { kind: "standalone", command: realStandalone, prefixArgs: ["simctl"] },
+            reason: null,
+          });
+        }),
+      ),
   );
 
   it.effect("returns null off Linux hosts", () =>
@@ -152,8 +355,130 @@ describe("XsimRuntime", () => {
       resolveXsimStateDir({}, "/home/tester"),
       "/home/tester/.local/state/xtoolbox/xsim",
     );
+    assert.deepEqual(resolveXsimEnv("xtoolbox", {}, "/home/tester"), {
+      stateDir: "/home/tester/.local/state/xtoolbox/xsim",
+      runtimesDir: "/home/tester/.local/share/xtoolbox/runtimes",
+      appleStore: "/home/tester/.local/share/xtoolbox/apple",
+    });
+    assert.deepEqual(
+      resolveXsimEnv(
+        "standalone",
+        { XDG_STATE_HOME: "/xdg-state", XDG_DATA_HOME: "/xdg-data" },
+        "/home/tester",
+      ),
+      {
+        stateDir: "/xdg-state/xsim",
+        runtimesDir: "/xdg-data/xsim/runtimes",
+        appleStore: "/xdg-data/xsim/apple",
+      },
+    );
+    assert.deepEqual(
+      resolveXsimEnv(
+        "xtoolbox",
+        {
+          XSIM_STATE_DIR: "/override/state",
+          XSIM_RUNTIMES_DIR: "/override/runtimes",
+          XSIM_APPLE_STORE: "/override/apple",
+          XTOOLBOX_DATA_DIR: "/ignored/data",
+        },
+        "/home/tester",
+      ),
+      {
+        stateDir: "/override/state",
+        runtimesDir: "/override/runtimes",
+        appleStore: "/override/apple",
+      },
+    );
     assert.equal(formatRuntimeVersion("com.apple.CoreSimulator.SimRuntime.iOS-18-5"), "iOS 18.5");
   });
+
+  it.effect("parses runtimes and devicetypes and selects default iOS runtime + iPhone", () =>
+    Effect.gen(function* () {
+      const runtimes = yield* parseSimctlRuntimesJson(
+        JSON.stringify({
+          runtimes: [
+            {
+              identifier: "com.apple.CoreSimulator.SimRuntime.iOS-18-2",
+              name: "iOS 18.2",
+              version: "18.2",
+              platform: "iOS",
+              isAvailable: true,
+              supportedDeviceTypes: [
+                {
+                  identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation",
+                  name: "iPhone SE (3rd generation)",
+                  productFamily: "iPhone",
+                },
+                {
+                  identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro",
+                  name: "iPhone 16 Pro",
+                  productFamily: "iPhone",
+                },
+                {
+                  identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-16",
+                  name: "iPhone 16",
+                  productFamily: "iPhone",
+                },
+              ],
+            },
+            {
+              identifier: "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+              name: "iOS 26.5",
+              version: "26.5",
+              platform: "iOS",
+              isAvailable: true,
+              supportedDeviceTypes: [
+                {
+                  identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-17e",
+                  name: "iPhone 17e",
+                  productFamily: "iPhone",
+                },
+              ],
+            },
+            {
+              identifier: "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
+              name: "iOS 27.0",
+              version: "27.0",
+              platform: "iOS",
+              isAvailable: false,
+            },
+          ],
+        }),
+      );
+      const deviceTypes = yield* parseSimctlDeviceTypesJson(
+        JSON.stringify({
+          devicetypes: [
+            {
+              identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-17e",
+              name: "iPhone 17e",
+              productFamily: "iPhone",
+            },
+          ],
+        }),
+      );
+
+      const selected = selectDefaultIosRuntimeAndPhone(runtimes, deviceTypes);
+      assert.equal(selected?.runtime.identifier, "com.apple.CoreSimulator.SimRuntime.iOS-26-5");
+      assert.equal(
+        selected?.deviceType.identifier,
+        "com.apple.CoreSimulator.SimDeviceType.iPhone-17e",
+      );
+
+      // Filters non-SE, picks base iPhone when available in newest runtime
+      const olderOnly = selectDefaultIosRuntimeAndPhone([runtimes[0]!], deviceTypes);
+      assert.equal(
+        olderOnly?.deviceType.identifier,
+        "com.apple.CoreSimulator.SimDeviceType.iPhone-16",
+      );
+
+      assert.isNull(selectDefaultIosRuntimeAndPhone([], deviceTypes));
+      assert.equal(pickUniqueSimulatorName("iPhone 17e", ["iPhone 16"]), "iPhone 17e");
+      assert.equal(
+        pickUniqueSimulatorName("iPhone 17e", ["iPhone 17e", "iPhone 17e (2)"]),
+        "iPhone 17e (3)",
+      );
+    }),
+  );
 
   it.effect("parses simctl list devices JSON and ax JSON cleanly", () =>
     Effect.gen(function* () {

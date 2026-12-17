@@ -37,6 +37,7 @@ const IOS_MSG_TOUCH = 0x03;
 const IOS_MSG_BUTTON = 0x04;
 const IOS_MSG_KEY = 0x06;
 const IOS_MSG_ORIENTATION = 0x07;
+const IOS_MSG_TEXT = 0x08;
 const IOS_TAG_SCREEN_CONFIG = 0x82;
 const IOS_TAG_INPUT_ADMITTED = 0x83;
 
@@ -147,6 +148,11 @@ const WsOrientationSchema = Schema.Struct({
   orientation: Schema.String,
 });
 const decodeWsOrientation = Schema.decodeUnknownOption(Schema.fromJsonString(WsOrientationSchema));
+
+const WsTextSchema = Schema.Struct({
+  text: Schema.String,
+});
+const decodeWsText = Schema.decodeUnknownOption(Schema.fromJsonString(WsTextSchema));
 
 const isAuthorized = (authHeader: string | undefined, expectedToken: string): boolean => {
   if (!authHeader) return false;
@@ -605,7 +611,7 @@ export async function startXsimServeSimBridge(
     };
   };
 
-  const sendTextViaHid = async (udid: string, text: string): Promise<boolean> => {
+  const hidEventsForText = (text: string): Array<XsimInputEvent> => {
     const steps = asciiToHidSequence(text);
     const events: Array<XsimInputEvent> = [];
     for (const step of steps) {
@@ -614,8 +620,53 @@ export async function startXsimServeSimBridge(
       events.push({ kind: "keyPress", usage: step.usage, pressed: false });
       if (step.shift) events.push({ kind: "keyPress", usage: 0xe1, pressed: false });
     }
+    return events;
+  };
+
+  const sendTextViaHid = async (udid: string, text: string): Promise<boolean> => {
+    const events = hidEventsForText(text);
     if (events.length === 0) return true;
     return sendInputEvents(udid, events);
+  };
+
+  const pasteText = (udid: string, text: string): Promise<boolean> => {
+    if (!text) return Promise.resolve(true);
+    // Short single-line printable ASCII fits quick HID keystrokes; everything else goes via /clipboard + Cmd+V.
+    if (text.length <= 64 && /^[\x20-\x7e]+$/.test(text)) {
+      return sendTextViaHid(udid, text);
+    }
+    const channel = getOrCreateInputChannel(udid);
+    const run = channel.queue.then(async () => {
+      const sock = await resolveCachedSocket(udid);
+      if (!sock) return false;
+      try {
+        const clipRes = await xsimUnixRequest(sock, {
+          path: "/clipboard",
+          method: "POST",
+          headers: { "content-type": "text/plain; charset=utf-8" },
+          body: text,
+        });
+        if (clipRes.status >= 200 && clipRes.status < 300) {
+          return sendInputEventsOverChannel(udid, [
+            { kind: "keyPress", usage: 0xe3, pressed: true },
+            { kind: "keyPress", usage: 0x19, pressed: true },
+            { kind: "keyPress", usage: 0x19, pressed: false },
+            { kind: "keyPress", usage: 0xe3, pressed: false },
+          ]);
+        }
+        if (clipRes.status >= 500) invalidateCachedSocket(udid);
+      } catch {
+        invalidateCachedSocket(udid);
+      }
+      const fallbackEvents = hidEventsForText(text);
+      if (fallbackEvents.length === 0) return false;
+      return sendInputEventsOverChannel(udid, fallbackEvents);
+    });
+    channel.queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   };
 
   const handleWsFrame = async (udid: string, payload: Buffer): Promise<void> => {
@@ -671,6 +722,12 @@ export async function startXsimServeSimBridge(
       }).catch(() => {
         invalidateCachedSocket(udid);
       });
+      return;
+    }
+    if (tag === IOS_MSG_TEXT) {
+      const msg = decodeJsonSync(decodeWsText, jsonText);
+      if (!msg?.text) return;
+      void pasteText(udid, msg.text).catch(() => undefined);
     }
   };
 
@@ -1106,7 +1163,7 @@ export async function startXsimServeSimBridge(
         }
         const existingSock = await options.resolveSocket(udid);
         if (!existingSock) {
-          const booted = await options.runSimctl(["boot", udid], 120_000);
+          const booted = await options.runSimctl(["boot", udid], 300_000);
           if (booted.code !== 0) {
             sendJson(res, 500, {
               ok: false,

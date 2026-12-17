@@ -830,4 +830,205 @@ describe("XsimServeSimBridge", () => {
         }),
       ),
   );
+
+  it.effect(
+    "handles IOS_MSG_TEXT via HID for short ASCII and POST /clipboard + Cmd+V otherwise, and uses 300s boot timeout",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const dir = yield* withTempDir("t3-xsim-paste-");
+          const udid = "XSIM-PASTE-001";
+          const socketPath = NodePath.join(dir, "serve.sock");
+          const clipboardBodies: Array<string> = [];
+          const inputPackets: Array<Buffer> = [];
+          let clipboardStatus = 200;
+          let waitResolve: (() => void) | null = null;
+          let expectedInputs = 0;
+
+          const waitForInputs = (count: number) =>
+            new Promise<void>((resolve) => {
+              if (inputPackets.length >= count) {
+                resolve();
+                return;
+              }
+              expectedInputs = count;
+              waitResolve = resolve;
+            });
+
+          const sockServer = NodeHttp.createServer((req, res) => {
+            const chunks: Array<Buffer> = [];
+            req.on("data", (chunk: Buffer) => chunks.push(chunk));
+            req.on("end", () => {
+              const body = Buffer.concat(chunks);
+              if (req.url === "/health") {
+                res.writeHead(200, { "content-type": "application/json" });
+                res.end(JSON.stringify({ ok: true, width: 390, height: 844 }));
+                return;
+              }
+              if (req.url === "/clipboard" && req.method === "POST") {
+                if (clipboardStatus >= 200 && clipboardStatus < 300) {
+                  clipboardBodies.push(body.toString("utf8"));
+                  res.writeHead(200, { "content-type": "application/json" });
+                  res.end(JSON.stringify({ ok: true }));
+                } else {
+                  res.writeHead(clipboardStatus, { "content-type": "application/json" });
+                  res.end(JSON.stringify({ error: "control_unconfigured" }));
+                }
+                return;
+              }
+              if (req.url === "/input" && req.method === "POST") {
+                inputPackets.push(body);
+                if (waitResolve && inputPackets.length >= expectedInputs) {
+                  const done = waitResolve;
+                  waitResolve = null;
+                  done();
+                }
+                res.writeHead(200);
+                res.end("ok");
+                return;
+              }
+              res.writeHead(404);
+              res.end();
+            });
+          });
+
+          yield* Effect.acquireRelease(
+            Effect.promise(
+              () => new Promise<void>((resolve) => sockServer.listen(socketPath, resolve)),
+            ),
+            () =>
+              Effect.promise(
+                () => new Promise<void>((resolve) => sockServer.close(() => resolve())),
+              ),
+          );
+
+          const bootCalls: Array<{
+            readonly args: ReadonlyArray<string>;
+            readonly timeoutMs?: number | undefined;
+          }> = [];
+          const bridge = yield* Effect.acquireRelease(
+            Effect.promise(() =>
+              startXsimServeSimBridge({
+                listSimulators: async () => [],
+                resolveSocket: async (requested) => (requested === udid ? socketPath : null),
+                runSimctl: async (args, timeoutMs) => {
+                  bootCalls.push({ args, timeoutMs });
+                  return { stdout: "", stderr: "", code: 0 };
+                },
+                fetchAx: async () => [],
+              }),
+            ),
+            (handle) => Effect.promise(() => handle.stop()),
+          );
+
+          // /vendor/serve-sim/grid/api/start uses 300_000 ms timeout for cold boot/OCI pulls.
+          const startRes = yield* Effect.promise(() =>
+            fetch(`${bridge.origin}/vendor/serve-sim/grid/api/start`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                authorization: `Bearer ${bridge.token}`,
+              },
+              body: JSON.stringify({ id: "UNBOOTED-001" }),
+            }),
+          );
+          assert.equal(startRes.status, 200);
+          assert.deepEqual(bootCalls, [{ args: ["boot", "UNBOOTED-001"], timeoutMs: 300_000 }]);
+
+          const sendWsTexts = (
+            texts: ReadonlyArray<{ readonly text: string; readonly expectedPacketCount: number }>,
+          ) =>
+            new Promise<void>((resolve, reject) => {
+              const req = NodeHttp.request(
+                `${bridge.origin}/vendor/serve-sim/helper/ws?device=${udid}`,
+                {
+                  headers: {
+                    authorization: `Bearer ${bridge.token}`,
+                    connection: "Upgrade",
+                    upgrade: "websocket",
+                    "sec-websocket-version": "13",
+                    "sec-websocket-key": NodeCrypto.randomBytes(16).toString("base64"),
+                  },
+                },
+              );
+              req.on("error", reject);
+              req.on("upgrade", (_res, socket, head) => {
+                let buf = Buffer.from(head);
+                let received = 0;
+                let sent = false;
+                const drain = () => {
+                  while (buf.byteLength >= 2) {
+                    let len = buf[1]! & 0x7f;
+                    let offset = 2;
+                    if (len === 126) {
+                      if (buf.byteLength < 4) return;
+                      len = buf.readUInt16BE(2);
+                      offset = 4;
+                    }
+                    if (buf.byteLength < offset + len) return;
+                    received += 1;
+                    buf = buf.subarray(offset + len);
+                  }
+                  if (!sent && received >= 2) {
+                    sent = true;
+                    void (async () => {
+                      for (const item of texts) {
+                        const wait = waitForInputs(item.expectedPacketCount);
+                        socket.write(
+                          encodeMaskedClientFrame(
+                            Buffer.concat([
+                              Buffer.from([0x08]),
+                              Buffer.from(JSON.stringify({ text: item.text })),
+                            ]),
+                          ),
+                        );
+                        await wait;
+                      }
+                      socket.end();
+                      resolve();
+                    })();
+                  }
+                };
+                socket.on("error", reject);
+                socket.on("data", (chunk: Buffer) => {
+                  buf = Buffer.concat([buf, chunk]);
+                  drain();
+                });
+                drain();
+              });
+              req.end();
+            });
+
+          // 1. Short printable ASCII ("hi"): 2 chars -> 4 keyPress packets (down+up each), no /clipboard call
+          // 2. Non-ASCII ("こんにちは"): POST /clipboard + Cmd+V (4 keyPress packets: 0xe3 down, 0x19 down, 0x19 up, 0xe3 up)
+          // 3. Multiline ("a\nb") and large (> 64 chars): POST /clipboard + Cmd+V (4 packets each)
+          const longText = "x".repeat(70);
+          yield* Effect.promise(() =>
+            sendWsTexts([
+              { text: "hi", expectedPacketCount: 4 },
+              { text: "こんにちは", expectedPacketCount: 8 },
+              { text: "a\nb", expectedPacketCount: 12 },
+              { text: longText, expectedPacketCount: 16 },
+            ]),
+          );
+
+          assert.deepEqual(clipboardBodies, ["こんにちは", "a\nb", longText]);
+          // Cmd+V chord bytes for the 2nd batch (packets 4..8): keyPress=5, usage 0xe3 down, 0x19 down, 0x19 up, 0xe3 up
+          assert.deepEqual(
+            inputPackets.slice(4, 8).map((pkt) => Array.from(pkt)),
+            [
+              [5, 0, 0, 0xe3, 0, 1],
+              [5, 0, 0, 0x19, 0, 1],
+              [5, 0, 0, 0x19, 0, 0],
+              [5, 0, 0, 0xe3, 0, 0],
+            ],
+          );
+
+          // Fallback to HID when POST /clipboard returns 501 for multiline ASCII
+          clipboardStatus = 501;
+          yield* Effect.promise(() => sendWsTexts([{ text: "ab\n", expectedPacketCount: 22 }]));
+          assert.equal(inputPackets.length, 22);
+        }),
+      ),
+  );
 });

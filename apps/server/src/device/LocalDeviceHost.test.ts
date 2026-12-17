@@ -8,6 +8,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as PlatformNodePath from "@effect/platform-node/NodePath";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -656,6 +657,7 @@ it.effect(
       expect(agentReady.agentDevice).toBeNull();
       expect(agentReady.helpers.serveSimCli).toBeNull();
       expect(agentReady.helpers.serveSimAxSettings).toBeNull();
+      expect((yield* host.summary).agentDeviceInstalled).toBe(true);
       const axResponse = yield* Effect.promise(
         () =>
           new Promise<ReadonlyArray<{ children?: ReadonlyArray<{ AXLabel?: string }> }>>(
@@ -766,6 +768,12 @@ it.effect(
         (call) => call.command === xsimBin && call.args.join(" ") === `simctl boot ${bootId}`,
       );
       expect(bootCall?.detached).toBe(false);
+      expect(bootCall?.timeout).toEqual(Duration.millis(300_000));
+      expect(bootCall?.env).toMatchObject({
+        XSIM_STATE_DIR: xsimStateDir,
+        XSIM_RUNTIMES_DIR: NodePath.join(baseDir, ".local", "share", "xsim", "runtimes"),
+        XSIM_APPLE_STORE: NodePath.join(baseDir, ".local", "share", "xsim", "apple"),
+      });
 
       const bootStatus = yield* agentReady.run("xcrun", ["simctl", "bootstatus", udid, "-b"]);
       expect(bootStatus.code).toBe(0);
@@ -884,6 +892,237 @@ describe("AgentDevice directory permissions and diagnostics", () => {
         expect(ready.helpers.serveSimAxSettings).toBeNull();
 
         yield* host.stop;
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "carries unified xtoolbox XSIM_* dirs, reports split remediation, and isolates Android listing from xsim failures",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-xsim-isolation-" });
+        const xtbBin = NodePath.join(baseDir, "xtb", "bin", "xtoolbox");
+        const managedXsim = NodePath.join(baseDir, "xtb", "bin", "xsim-real");
+        const xsimStateDir = NodePath.join(baseDir, ".local", "state", "xtoolbox", "xsim");
+        const sdkRoot = NodePath.join(baseDir, "android-sdk");
+        const adbPath = NodePath.join(sdkRoot, "platform-tools", "adb");
+        const emuPath = NodePath.join(sdkRoot, "emulator", "emulator");
+        const hubInstallDir = path.join(baseDir, "tools", "expo-device-hub", DEVICE_HUB_VERSION);
+        const hubEntryPath = path.join(
+          hubInstallDir,
+          "node_modules",
+          "expo-device-hub",
+          "dist/server/cli.mjs",
+        );
+
+        for (const p of [xtbBin, managedXsim, adbPath, emuPath]) {
+          NodeFS.mkdirSync(NodePath.dirname(p), { recursive: true });
+          NodeFS.writeFileSync(p, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        }
+        NodeFS.mkdirSync(NodePath.dirname(hubEntryPath), { recursive: true });
+        NodeFS.writeFileSync(hubEntryPath, "");
+        NodeFS.writeFileSync(path.join(hubInstallDir, ".install-complete"), DEVICE_HUB_VERSION);
+
+        const noopSpawnerLayer = Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() => Effect.die(new Error("not expected to spawn"))),
+        );
+        const noopHttpLayer = Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make(() => Effect.die(new Error("not expected to hit http"))),
+        );
+
+        // Missing-xsim vs missing-xtoolbox split remediation on Linux
+        const missingXsimHost = yield* LocalDeviceHost.make().pipe(
+          Effect.provide(
+            Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer),
+          ),
+          Effect.provideService(HostProcess.Environment, {
+            HOME: baseDir,
+            PATH: NodePath.dirname(process.execPath),
+            XTOOLBOX_BIN: xtbBin,
+          }),
+          Effect.provideService(HostProcess.HomeDirectory, baseDir),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          noopSpawnerLayer,
+          noopHttpLayer,
+          Effect.provideService(ProcessRunner.ProcessRunner, {
+            run: () => Effect.succeed(processOutput(1, "", "not installed")),
+          }),
+        );
+        expect(yield* missingXsimHost.platformAvailability("ios")).toEqual({
+          platform: "ios",
+          available: false,
+          reason: `xtoolbox found at ${xtbBin}, but the xsim component is not installed: run xtoolbox install xsim`,
+        });
+
+        const missingXtoolboxHost = yield* LocalDeviceHost.make().pipe(
+          Effect.provide(
+            Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer),
+          ),
+          Effect.provideService(HostProcess.Environment, {
+            HOME: NodePath.join(baseDir, "empty-home"),
+            PATH: NodePath.dirname(process.execPath),
+          }),
+          Effect.provideService(HostProcess.HomeDirectory, NodePath.join(baseDir, "empty-home")),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          noopSpawnerLayer,
+          noopHttpLayer,
+          Effect.provideService(ProcessRunner.ProcessRunner, {
+            run: () => Effect.succeed(processOutput(1)),
+          }),
+        );
+        expect(yield* missingXtoolboxHost.platformAvailability("ios")).toEqual({
+          platform: "ios",
+          available: false,
+          reason: "xtoolbox not found: install xtoolbox and xsim",
+        });
+
+        // Dual mode: xtoolbox xsim failing to list NEVER hides healthy Android devices,
+        // and xsim boot resolves the unified ~/.local/state/xtoolbox/xsim socket + env dirs.
+        const udid = "XSIM-XTB-001";
+        const sockDir = NodePath.join(xsimStateDir, "devices", udid, "session");
+        NodeFS.mkdirSync(sockDir, { recursive: true });
+        const sockPath = NodePath.join(sockDir, "serve.sock");
+        const sockServer = NodeHttp.createServer((req, res) => {
+          res.writeHead(req.url === "/health" ? 200 : 404, { "content-type": "application/json" });
+          res.end(req.url === "/health" ? JSON.stringify({ ok: true }) : "");
+        });
+        yield* Effect.acquireRelease(
+          Effect.promise(
+            () => new Promise<void>((resolve) => sockServer.listen(sockPath, resolve)),
+          ),
+          () =>
+            Effect.promise(() => new Promise<void>((resolve) => sockServer.close(() => resolve()))),
+        );
+
+        const runnerCalls: Array<ProcessRunner.ProcessRunInput> = [];
+        const dualHost = yield* LocalDeviceHost.make().pipe(
+          Effect.provide(
+            Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer),
+          ),
+          Effect.provideService(HostProcess.Environment, {
+            HOME: baseDir,
+            PATH: NodePath.dirname(process.execPath),
+            XTOOLBOX_BIN: xtbBin,
+            ANDROID_HOME: sdkRoot,
+          }),
+          Effect.provideService(HostProcess.HomeDirectory, baseDir),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() =>
+              Effect.succeed(
+                ChildProcessSpawner.makeHandle({
+                  pid: ChildProcessSpawner.ProcessId(222),
+                  stdout: Stream.empty,
+                  stderr: Stream.empty,
+                  all: Stream.encodeText(
+                    Stream.make("  Local:   http://localhost:1/?token=hub-token\n"),
+                  ),
+                  exitCode: Effect.never,
+                  exitStatus: Effect.never,
+                  isRunning: Effect.succeed(true),
+                  kill: () => Effect.void,
+                  stdin: Sink.drain,
+                  getInputFd: () => Sink.drain,
+                  getOutputFd: () => Stream.empty,
+                  unref: Effect.succeed(Effect.void),
+                }),
+              ),
+            ),
+          ),
+          Effect.provideService(ProcessRunner.ProcessRunner, {
+            run: (input) => {
+              runnerCalls.push(input);
+              if (input.command === xtbBin && input.args[0] === "which") {
+                return Effect.succeed(processOutput(0, `${managedXsim}\n`));
+              }
+              if (
+                input.command === xtbBin &&
+                input.args[0] === "simctl" &&
+                input.args[1] === "list"
+              ) {
+                return Effect.succeed(processOutput(1, "", "xsim database corrupt"));
+              }
+              return Effect.succeed(processOutput(0));
+            },
+          }),
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make((request) =>
+              Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(
+                    request.url.endsWith("/api/devices")
+                      ? JSON.stringify({
+                          simulators: [],
+                          emulators: [
+                            {
+                              id: "Pixel_9",
+                              name: "Pixel 9",
+                              version: "Android 15",
+                              platform: "android",
+                              booted: false,
+                              physical: false,
+                            },
+                          ],
+                        })
+                      : "ok",
+                    { status: 200, headers: { "content-type": "application/json" } },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        const ready = yield* dualHost.ensureReady(() => Effect.void);
+        const listResult = yield* ready.devices.list;
+        expect(listResult.incompletePlatforms).toEqual(["ios"]);
+        expect(listResult.detail).toContain("xsim database corrupt");
+        expect(listResult.devices).toEqual([
+          {
+            id: DeviceId.make("Pixel_9"),
+            name: "Pixel 9",
+            version: "Android 15",
+            platform: "android",
+            booted: false,
+            physical: false,
+          },
+        ]);
+
+        // Pre-booted socket under unified ~/.local/state/xtoolbox/xsim is detected without respawning boot.
+        expect(
+          yield* ready.devices.boot({
+            id: DeviceId.make(udid),
+            platform: "ios",
+            name: "iPhone 17e",
+            version: "iOS 26.5",
+            booted: false,
+            physical: false,
+          }),
+        ).toBe(udid);
+        expect(
+          runnerCalls.some(
+            (c) => c.command === xtbBin && c.args[0] === "simctl" && c.args[1] === "boot",
+          ),
+        ).toBe(false);
+
+        // simctl passthrough uses unified xtoolbox XSIM_* env dirs
+        yield* ready.run("xcrun", ["simctl", "list", "runtimes", "--json"]);
+        const runtimeCall = runnerCalls.find(
+          (c) => c.command === xtbBin && c.args.includes("runtimes"),
+        );
+        expect(runtimeCall?.env).toMatchObject({
+          XSIM_STATE_DIR: xsimStateDir,
+          XSIM_RUNTIMES_DIR: NodePath.join(baseDir, ".local", "share", "xtoolbox", "runtimes"),
+          XSIM_APPLE_STORE: NodePath.join(baseDir, ".local", "share", "xtoolbox", "apple"),
+        });
+
+        yield* dualHost.stop;
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

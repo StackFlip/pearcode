@@ -14,9 +14,23 @@ import * as Schema from "effect/Schema";
 import * as ProcessRunner from "../processRunner.ts";
 import type { HostDevice } from "./DeviceHost.ts";
 
+export type XsimRunnerKind = "xtoolbox" | "standalone";
+
 export interface XsimRunner {
+  readonly kind: XsimRunnerKind;
   readonly command: string;
   readonly prefixArgs: ReadonlyArray<string>;
+}
+
+export interface XsimRunnerResolution {
+  readonly runner: XsimRunner | null;
+  readonly reason: string | null;
+}
+
+export interface XsimEnv {
+  readonly stateDir: string;
+  readonly runtimesDir: string;
+  readonly appleStore: string;
 }
 
 export interface XsimAxNode {
@@ -88,6 +102,51 @@ const SimctlDevicesJsonSchema = Schema.Struct({
 });
 
 const decodeSimctlDevicesJson = Schema.decodeEffect(Schema.fromJsonString(SimctlDevicesJsonSchema));
+
+const SimctlDeviceTypeSchema = Schema.Struct({
+  identifier: Schema.String,
+  name: Schema.String,
+  productFamily: Schema.optionalKey(Schema.String),
+});
+
+const SimctlRuntimeSchema = Schema.Struct({
+  identifier: Schema.String,
+  name: Schema.optionalKey(Schema.String),
+  version: Schema.optionalKey(Schema.String),
+  platform: Schema.optionalKey(Schema.String),
+  isAvailable: Schema.optionalKey(Schema.Boolean),
+  supportedDeviceTypes: Schema.optionalKey(Schema.Array(SimctlDeviceTypeSchema)),
+});
+
+const SimctlRuntimesJsonSchema = Schema.Struct({
+  runtimes: Schema.Array(SimctlRuntimeSchema),
+});
+
+const SimctlDeviceTypesJsonSchema = Schema.Struct({
+  devicetypes: Schema.Array(SimctlDeviceTypeSchema),
+});
+
+const decodeSimctlRuntimesJson = Schema.decodeEffect(
+  Schema.fromJsonString(SimctlRuntimesJsonSchema),
+);
+const decodeSimctlDeviceTypesJson = Schema.decodeEffect(
+  Schema.fromJsonString(SimctlDeviceTypesJsonSchema),
+);
+
+export interface SimctlDeviceType {
+  readonly identifier: string;
+  readonly name: string;
+  readonly productFamily?: string | undefined;
+}
+
+export interface SimctlRuntime {
+  readonly identifier: string;
+  readonly name: string;
+  readonly version: string;
+  readonly platform: string;
+  readonly isAvailable: boolean;
+  readonly supportedDeviceTypes: ReadonlyArray<SimctlDeviceType>;
+}
 
 const XsimSessionMetaSchema = Schema.Struct({
   socket_dir: Schema.optionalKey(Schema.String),
@@ -176,23 +235,35 @@ const isExecutableFile = (candidate: string): boolean => {
   }
 };
 
-const findExecutableOnPath = (binary: string, env: NodeJS.ProcessEnv): string | null => {
+const isAbsolutePath = (value: string): boolean =>
+  NodePath.isAbsolute(value) || /^[A-Za-z]:[\\/]/.test(value);
+
+const safeRealpath = (candidate: string): string => {
+  try {
+    return NodeFS.realpathSync(candidate);
+  } catch {
+    return NodePath.resolve(candidate);
+  }
+};
+
+const findExecutablesOnPath = (binary: string, env: NodeJS.ProcessEnv): Array<string> => {
   const pathEnv = env.PATH;
-  if (!pathEnv) return null;
+  if (!pathEnv) return [];
+  const matches: Array<string> = [];
   for (const dir of pathEnv.split(NodePath.delimiter)) {
     if (!dir) continue;
     const candidate = NodePath.join(dir, binary);
-    if (isExecutableFile(candidate)) return candidate;
+    if (isExecutableFile(candidate)) matches.push(candidate);
   }
-  return null;
+  return matches;
 };
 
-const runnerForExecutable = (command: string): XsimRunner => {
+const runnerForExecutable = (command: string, kind: XsimRunnerKind): XsimRunner => {
   const base = NodePath.basename(command);
   if (base === "simctl" || base === "xsim-simctl") {
-    return { command, prefixArgs: [] };
+    return { kind, command, prefixArgs: [] };
   }
-  return { command, prefixArgs: ["simctl"] };
+  return { kind, command, prefixArgs: ["simctl"] };
 };
 
 const resolveViaXtoolbox = Effect.fn("XsimRuntime.resolveViaXtoolbox")(function* (
@@ -215,37 +286,165 @@ const resolveViaXtoolbox = Effect.fn("XsimRuntime.resolveViaXtoolbox")(function*
     if (!result || result.timedOut || result.code !== 0) continue;
     const resolved = result.stdout.trim().split(/\r?\n/)[0]?.trim() ?? "";
     if (resolved && isExecutableFile(resolved)) {
-      return { command: xtoolboxCommand, prefixArgs: ["simctl"] };
+      return { kind: "xtoolbox", command: xtoolboxCommand, prefixArgs: ["simctl"] } as const;
     }
   }
   return null;
 });
 
-/** Resolves the Linux xsim CLI runner (`xtoolbox`-managed or `PATH`), or `null` when unavailable. */
-export const resolveXsimRunner = Effect.fn("XsimRuntime.resolveXsimRunner")(
-  function* (): Effect.fn.Return<XsimRunner | null> {
+const isUnresolvedXtoolboxShimOutput = Effect.fn("XsimRuntime.isUnresolvedXtoolboxShimOutput")(
+  function* (candidate: XsimRunner, env: NodeJS.ProcessEnv) {
+    const runnerOption = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+    if (runnerOption._tag === "None") return false;
+    const runner = runnerOption.value;
+    const invocation = simctlInvocation(candidate, ["help"]);
+    const result = yield* runner
+      .run({
+        command: invocation.command,
+        args: invocation.args,
+        env,
+        timeout: Duration.seconds(3),
+        timeoutBehavior: "timedOutResult",
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (!result || result.timedOut || result.code === 0) return false;
+    const combined = `${result.stdout}\n${result.stderr}`;
+    return /xtoolbox|xsim[^a-z0-9]+(?:is\s+)?(?:not\s+installed|missing)|install\s+xsim/i.test(
+      combined,
+    );
+  },
+);
+
+const collectXtoolboxCandidates = (
+  env: NodeJS.ProcessEnv,
+  effectiveHome: string,
+): Array<string> => {
+  const candidates: Array<string> = [];
+  const push = (candidate: string | undefined | null) => {
+    const trimmed = candidate?.trim();
+    if (!trimmed) return;
+    candidates.push(trimmed);
+  };
+
+  push(env.XTOOLBOX_BIN);
+
+  const dataDir = env.XTOOLBOX_DATA_DIR?.trim();
+  if (dataDir) push(NodePath.join(dataDir, "bin", "xtoolbox"));
+
+  const toolboxHome = env.XTOOLBOX_HOME?.trim();
+  if (toolboxHome) push(NodePath.join(toolboxHome, "data", "bin", "xtoolbox"));
+
+  const xdgDataHome = env.XDG_DATA_HOME?.trim();
+  if (xdgDataHome && isAbsolutePath(xdgDataHome)) {
+    push(NodePath.join(xdgDataHome, "xtoolbox", "bin", "xtoolbox"));
+  }
+
+  if (effectiveHome && isAbsolutePath(effectiveHome)) {
+    push(NodePath.join(effectiveHome, ".local", "share", "xtoolbox", "bin", "xtoolbox"));
+  }
+
+  for (const onPath of findExecutablesOnPath("xtoolbox", env)) {
+    push(onPath);
+  }
+
+  return candidates;
+};
+
+/** Resolves the Linux xsim CLI runner and remediation reason when unavailable. */
+export const resolveXsimRunnerWithStatus = Effect.fn("XsimRuntime.resolveXsimRunnerWithStatus")(
+  function* (options?: {
+    readonly homeDirectory?: string;
+  }): Effect.fn.Return<XsimRunnerResolution> {
     const platform = yield* HostProcess.Platform;
-    if (platform !== "linux") return null;
+    if (platform !== "linux") return { runner: null, reason: null };
     const env = yield* HostProcess.Environment;
 
-    const explicit = env.XTOOLBOX_XSIM_BIN?.trim() || env.XSIM_BIN?.trim();
-    if (explicit && isExecutableFile(explicit)) {
-      return runnerForExecutable(explicit);
+    const explicitXtoolboxXsim = env.XTOOLBOX_XSIM_BIN?.trim();
+    if (explicitXtoolboxXsim && isExecutableFile(explicitXtoolboxXsim)) {
+      return { runner: runnerForExecutable(explicitXtoolboxXsim, "xtoolbox"), reason: null };
     }
 
-    const xtoolboxBin = env.XTOOLBOX_BIN?.trim() || findExecutableOnPath("xtoolbox", env);
-    if (xtoolboxBin && isExecutableFile(xtoolboxBin)) {
-      const fromXtoolbox = yield* resolveViaXtoolbox(xtoolboxBin, env);
-      if (fromXtoolbox) return fromXtoolbox;
+    const explicitStandalone = env.XSIM_BIN?.trim();
+    if (explicitStandalone && isExecutableFile(explicitStandalone)) {
+      return { runner: runnerForExecutable(explicitStandalone, "standalone"), reason: null };
+    }
+
+    const explicitHome = env.HOME?.trim();
+    const effectiveHome =
+      env.HOME !== undefined
+        ? (explicitHome ?? "")
+        : options?.homeDirectory !== undefined
+          ? options.homeDirectory
+          : env === process.env
+            ? yield* HostProcess.HomeDirectory
+            : "";
+
+    const seenCandidates = new Set<string>();
+    const unresolvedRealpaths = new Set<string>();
+    let firstFoundXtoolbox: string | null = null;
+
+    for (const candidate of collectXtoolboxCandidates(env, effectiveHome)) {
+      const normalized = NodePath.resolve(candidate);
+      if (seenCandidates.has(normalized)) continue;
+      seenCandidates.add(normalized);
+      if (!isExecutableFile(candidate)) continue;
+
+      const realpath = safeRealpath(candidate);
+      if (unresolvedRealpaths.has(realpath)) {
+        firstFoundXtoolbox ??= candidate;
+        continue;
+      }
+
+      firstFoundXtoolbox ??= candidate;
+      const fromXtoolbox = yield* resolveViaXtoolbox(candidate, env);
+      if (fromXtoolbox) return { runner: fromXtoolbox, reason: null };
+      unresolvedRealpaths.add(realpath);
     }
 
     for (const name of ["xsim", "xsim-simctl"] as const) {
-      const found = findExecutableOnPath(name, env);
-      if (found) return runnerForExecutable(found);
+      for (const found of findExecutablesOnPath(name, env)) {
+        const realpath = safeRealpath(found);
+        if (unresolvedRealpaths.has(realpath)) continue;
+        if (NodePath.basename(realpath) === "xtoolbox" && realpath !== found) {
+          firstFoundXtoolbox ??= realpath;
+          const fromShimTarget = yield* resolveViaXtoolbox(realpath, env);
+          if (fromShimTarget) return { runner: fromShimTarget, reason: null };
+          unresolvedRealpaths.add(realpath);
+          continue;
+        }
+        const candidateRunner = runnerForExecutable(found, "standalone");
+        if (yield* isUnresolvedXtoolboxShimOutput(candidateRunner, env)) {
+          const siblingXtoolbox = NodePath.join(NodePath.dirname(found), "xtoolbox");
+          if (isExecutableFile(siblingXtoolbox)) {
+            firstFoundXtoolbox ??= siblingXtoolbox;
+          }
+          continue;
+        }
+        return { runner: candidateRunner, reason: null };
+      }
     }
-    return null;
+
+    if (firstFoundXtoolbox) {
+      return {
+        runner: null,
+        reason: `xtoolbox found at ${firstFoundXtoolbox}, but the xsim component is not installed: run xtoolbox install xsim`,
+      };
+    }
+
+    return {
+      runner: null,
+      reason: "xtoolbox not found: install xtoolbox and xsim",
+    };
   },
 );
+
+/** Resolves the Linux xsim CLI runner (`xtoolbox`-managed or `PATH`), or `null` when unavailable. */
+export const resolveXsimRunner = Effect.fn("XsimRuntime.resolveXsimRunner")(function* (options?: {
+  readonly homeDirectory?: string;
+}): Effect.fn.Return<XsimRunner | null> {
+  const resolved = yield* resolveXsimRunnerWithStatus(options);
+  return resolved.runner;
+});
 
 /** Translates `simctl ...` arguments into a concrete `xsim` or `xsim-simctl` command invocation. */
 export const simctlInvocation = (
@@ -256,22 +455,80 @@ export const simctlInvocation = (
   args: [...runner.prefixArgs, ...simctlArgs],
 });
 
+const resolveXsimDataSubdir = (
+  kind: XsimRunnerKind,
+  env: Readonly<Record<string, string | undefined>>,
+  homeDirectory: string,
+  path: Pick<Path.Path, "join">,
+  subdir: "runtimes" | "apple",
+): string => {
+  if (kind === "standalone") {
+    const xdgDataHome = env.XDG_DATA_HOME?.trim();
+    if (xdgDataHome && isAbsolutePath(xdgDataHome)) {
+      return path.join(xdgDataHome, "xsim", subdir);
+    }
+    return path.join(homeDirectory, ".local", "share", "xsim", subdir);
+  }
+  const toolboxDataDir = env.XTOOLBOX_DATA_DIR?.trim();
+  if (toolboxDataDir) return path.join(toolboxDataDir, subdir);
+  const toolboxHome = env.XTOOLBOX_HOME?.trim();
+  if (toolboxHome) return path.join(toolboxHome, "data", subdir);
+  const xdgDataHome = env.XDG_DATA_HOME?.trim();
+  if (xdgDataHome && isAbsolutePath(xdgDataHome)) {
+    return path.join(xdgDataHome, "xtoolbox", subdir);
+  }
+  return path.join(homeDirectory, ".local", "share", "xtoolbox", subdir);
+};
+
+/** Resolves effective `XSIM_STATE_DIR`, `XSIM_RUNTIMES_DIR`, and `XSIM_APPLE_STORE` for the active runner kind. */
+export const resolveXsimEnv = (
+  kind: XsimRunnerKind,
+  env: Readonly<Record<string, string | undefined>>,
+  homeDirectory: string,
+  path: Pick<Path.Path, "join"> = NodePath,
+): XsimEnv => {
+  const effectiveHome = env.HOME?.trim() || homeDirectory;
+  const explicitState = env.XSIM_STATE_DIR?.trim();
+  let stateDir: string;
+  if (explicitState) {
+    stateDir = explicitState;
+  } else if (kind === "standalone") {
+    const xdgStateHome = env.XDG_STATE_HOME?.trim();
+    stateDir =
+      xdgStateHome && isAbsolutePath(xdgStateHome)
+        ? path.join(xdgStateHome, "xsim")
+        : path.join(effectiveHome, ".local", "state", "xsim");
+  } else {
+    const toolboxStateDir = env.XTOOLBOX_STATE_DIR?.trim();
+    const toolboxHome = env.XTOOLBOX_HOME?.trim();
+    const xdgStateHome = env.XDG_STATE_HOME?.trim();
+    stateDir = toolboxStateDir
+      ? path.join(toolboxStateDir, "xsim")
+      : toolboxHome
+        ? path.join(toolboxHome, "state", "xsim")
+        : xdgStateHome && isAbsolutePath(xdgStateHome)
+          ? path.join(xdgStateHome, "xtoolbox", "xsim")
+          : path.join(effectiveHome, ".local", "state", "xtoolbox", "xsim");
+  }
+
+  const explicitRuntimes = env.XSIM_RUNTIMES_DIR?.trim();
+  const runtimesDir =
+    explicitRuntimes || resolveXsimDataSubdir(kind, env, effectiveHome, path, "runtimes");
+
+  const explicitAppleStore = env.XSIM_APPLE_STORE?.trim();
+  const appleStore =
+    explicitAppleStore || resolveXsimDataSubdir(kind, env, effectiveHome, path, "apple");
+
+  return { stateDir, runtimesDir, appleStore };
+};
+
 /** Resolves the xsim state root directory (`XSIM_STATE_DIR` -> `XTOOLBOX_STATE_DIR` -> `XTOOLBOX_HOME` -> `XDG_STATE_HOME` -> default). */
 export const resolveXsimStateDir = (
   env: Readonly<Record<string, string | undefined>>,
   homeDirectory: string,
   path: Pick<Path.Path, "join"> = NodePath,
-): string => {
-  const explicit = env.XSIM_STATE_DIR?.trim();
-  if (explicit) return explicit;
-  const toolboxStateDir = env.XTOOLBOX_STATE_DIR?.trim();
-  if (toolboxStateDir) return path.join(toolboxStateDir, "xsim");
-  const toolboxHome = env.XTOOLBOX_HOME?.trim();
-  if (toolboxHome) return path.join(toolboxHome, "state", "xsim");
-  const xdgStateHome = env.XDG_STATE_HOME?.trim();
-  if (xdgStateHome) return path.join(xdgStateHome, "xtoolbox", "xsim");
-  return path.join(homeDirectory, ".local", "state", "xtoolbox", "xsim");
-};
+  kind: XsimRunnerKind = "xtoolbox",
+): string => resolveXsimEnv(kind, env, homeDirectory, path).stateDir;
 
 const isUnixSocket = (candidate: string): boolean => {
   try {
@@ -344,6 +601,157 @@ export const parseSimctlDevicesJson = Effect.fn("XsimRuntime.parseSimctlDevicesJ
   }
   return devices;
 });
+
+const parseVersionTuple = (value: string): Array<number> =>
+  value
+    .split(/[^0-9]+/)
+    .filter(Boolean)
+    .map((segment) => Number.parseInt(segment, 10))
+    .filter((segment) => Number.isFinite(segment));
+
+const compareVersionDesc = (left: string, right: string): number => {
+  const a = parseVersionTuple(left);
+  const b = parseVersionTuple(right);
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (b[i] ?? 0) - (a[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return right.localeCompare(left);
+};
+
+const inferRuntimeVersion = (runtime: {
+  readonly identifier: string;
+  readonly name?: string | undefined;
+  readonly version?: string | undefined;
+}): string => {
+  const explicit = runtime.version?.trim();
+  if (explicit) return explicit;
+  const fromName = /\b(\d+(?:\.\d+)+)\b/.exec(runtime.name ?? "");
+  if (fromName?.[1]) return fromName[1];
+  const fromId = /\.([A-Za-z]+OS)-(\d+(?:-\d+)*)$/.exec(runtime.identifier);
+  if (fromId?.[2]) return fromId[2].replaceAll("-", ".");
+  return "";
+};
+
+const inferRuntimePlatform = (runtime: {
+  readonly identifier: string;
+  readonly name?: string | undefined;
+  readonly platform?: string | undefined;
+}): string => {
+  const explicit = runtime.platform?.trim();
+  if (explicit) return explicit;
+  const fromId = /\.([A-Za-z]+OS)-\d/.exec(runtime.identifier);
+  if (fromId?.[1]) return fromId[1];
+  const fromName = /^([A-Za-z]+OS)\b/.exec(runtime.name?.trim() ?? "");
+  if (fromName?.[1]) return fromName[1];
+  return "";
+};
+
+/** Parses `simctl list runtimes --json` stdout into normalized runtime entries. */
+export const parseSimctlRuntimesJson = Effect.fn("XsimRuntime.parseSimctlRuntimesJson")(function* (
+  stdout: string,
+) {
+  const decoded = yield* decodeSimctlRuntimesJson(stdout);
+  return decoded.runtimes.map((runtime): SimctlRuntime => ({
+    identifier: runtime.identifier,
+    name: runtime.name?.trim() || formatRuntimeVersion(runtime.identifier),
+    version: inferRuntimeVersion(runtime),
+    platform: inferRuntimePlatform(runtime),
+    isAvailable: runtime.isAvailable !== false,
+    supportedDeviceTypes: (runtime.supportedDeviceTypes ?? []).map((deviceType) => ({
+      identifier: deviceType.identifier,
+      name: deviceType.name,
+      ...(deviceType.productFamily !== undefined
+        ? { productFamily: deviceType.productFamily }
+        : {}),
+    })),
+  }));
+});
+
+/** Parses `simctl list devicetypes --json` stdout into normalized device types. */
+export const parseSimctlDeviceTypesJson = Effect.fn("XsimRuntime.parseSimctlDeviceTypesJson")(
+  function* (stdout: string) {
+    const decoded = yield* decodeSimctlDeviceTypesJson(stdout);
+    return decoded.devicetypes.map((deviceType): SimctlDeviceType => ({
+      identifier: deviceType.identifier,
+      name: deviceType.name,
+      ...(deviceType.productFamily !== undefined
+        ? { productFamily: deviceType.productFamily }
+        : {}),
+    }));
+  },
+);
+
+const isIosRuntime = (runtime: SimctlRuntime): boolean =>
+  runtime.platform.toLowerCase() === "ios" ||
+  runtime.identifier.includes(".iOS-") ||
+  /^iOS\b/i.test(runtime.name);
+
+const isIphoneDeviceType = (deviceType: SimctlDeviceType): boolean =>
+  deviceType.productFamily?.toLowerCase() === "iphone" ||
+  deviceType.identifier.includes("iPhone") ||
+  /\biPhone\b/i.test(deviceType.name);
+
+const iphoneGeneration = (name: string): number => {
+  const match = /\biPhone\s+(\d+)/i.exec(name);
+  return match?.[1] ? Number.parseInt(match[1], 10) : 0;
+};
+
+const compareIphonePreference = (left: SimctlDeviceType, right: SimctlDeviceType): number => {
+  const leftSe = /\biPhone\s+SE\b/i.test(left.name) ? 1 : 0;
+  const rightSe = /\biPhone\s+SE\b/i.test(right.name) ? 1 : 0;
+  if (leftSe !== rightSe) return leftSe - rightSe;
+
+  const genDiff = iphoneGeneration(right.name) - iphoneGeneration(left.name);
+  if (genDiff !== 0) return genDiff;
+
+  const variantPattern = /\b(Pro|Max|Plus|mini|Air)\b/i;
+  const leftVariant = variantPattern.test(left.name) ? 1 : 0;
+  const rightVariant = variantPattern.test(right.name) ? 1 : 0;
+  if (leftVariant !== rightVariant) return leftVariant - rightVariant;
+
+  return left.name.localeCompare(right.name);
+};
+
+/** Selects the newest available iOS runtime and default iPhone device type for simulator creation. */
+export const selectDefaultIosRuntimeAndPhone = (
+  runtimes: ReadonlyArray<SimctlRuntime>,
+  deviceTypes: ReadonlyArray<SimctlDeviceType>,
+): {
+  readonly runtime: SimctlRuntime;
+  readonly deviceType: SimctlDeviceType;
+} | null => {
+  const availableIosRuntimes = runtimes
+    .filter((runtime) => runtime.isAvailable && isIosRuntime(runtime))
+    .toSorted((a, b) => compareVersionDesc(a.version, b.version));
+
+  for (const runtime of availableIosRuntimes) {
+    const supportedPhones = runtime.supportedDeviceTypes.filter(isIphoneDeviceType);
+    const pool =
+      supportedPhones.length > 0 ? supportedPhones : deviceTypes.filter(isIphoneDeviceType);
+    const preferred = pool.toSorted(compareIphonePreference)[0];
+    if (preferred) {
+      return { runtime, deviceType: preferred };
+    }
+  }
+  return null;
+};
+
+/** Picks a simulator name based on `baseName` that avoids colliding with existing device names. */
+export const pickUniqueSimulatorName = (
+  baseName: string,
+  existingNames: ReadonlyArray<string>,
+): string => {
+  const trimmedBase = baseName.trim() || "iPhone";
+  const taken = new Set(existingNames.map((name) => name.trim().toLowerCase()));
+  if (!taken.has(trimmedBase.toLowerCase())) return trimmedBase;
+  for (let suffix = 2; suffix <= taken.size + 2; suffix += 1) {
+    const candidate = `${trimmedBase} (${suffix})`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+  return `${trimmedBase} (${taken.size + 2})`;
+};
 
 const normalizeAxNode = (node: RawAxNode): XsimAxNode => ({
   type: node.type?.trim() || node.role?.trim() || "Unknown",

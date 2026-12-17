@@ -849,4 +849,33 @@ describe("AVCC queue pressure, keyframe recovery, and ticket rotation", () => {
 
     client.stop();
   });
+
+  it("releases held modifiers and sends IOS_MSG_TEXT over WebSocket for avcc iOS sendText", async () => {
+    const { client, fetch, sockets } = recoveryFixture("ios", false, true);
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(1);
+    const input = sockets[0]!;
+    input.onmessage?.({ data: Uint8Array.of(0x83).buffer });
+    input.onmessage?.({
+      data: new Uint8Array([
+        0x82,
+        ...new TextEncoder().encode('{"width":390,"height":844,"orientation":"portrait"}'),
+      ]).buffer,
+    });
+
+    client.sendKey({ code: "ControlLeft", key: "Control" } as KeyboardEvent, "down");
+    client.sendText("hello 🌍\nworld");
+
+    const sent = input.send.mock.calls.map(([payload]) => {
+      const bytes = payload as Uint8Array;
+      return [bytes[0], JSON.parse(new TextDecoder().decode(bytes.subarray(1)))];
+    });
+    expect(sent).toEqual([
+      [0x06, { type: "down", usage: 0xe0 }],
+      [0x06, { type: "up", usage: 0xe0 }],
+      [0x08, { text: "hello 🌍\nworld" }],
+    ]);
+    client.stop();
+  });
 });

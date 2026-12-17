@@ -2382,4 +2382,148 @@ describe("custom host agent entryPath forwarding", () => {
         ),
       ),
   );
+
+  it.effect(
+    "createIosSimulator picks newest runtime + default iPhone, refreshes list, and detects missing runtimes",
+    () =>
+      Effect.gen(function* () {
+        const createdUdid = DeviceId.make("NEW-IOS-UDID-001");
+        let runtimesPayload = {
+          runtimes: [
+            {
+              identifier: "com.apple.CoreSimulator.SimRuntime.iOS-18-5",
+              name: "iOS 18.5",
+              version: "18.5",
+              platform: "iOS",
+              isAvailable: true,
+              supportedDeviceTypes: [
+                {
+                  identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-16",
+                  name: "iPhone 16",
+                  productFamily: "iPhone",
+                },
+              ],
+            },
+            {
+              identifier: "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+              name: "iOS 26.5",
+              version: "26.5",
+              platform: "iOS",
+              isAvailable: true,
+              supportedDeviceTypes: [
+                {
+                  identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-17e",
+                  name: "iPhone 17e",
+                  productFamily: "iPhone",
+                },
+              ],
+            },
+          ],
+        };
+        const runCalls: Array<ReadonlyArray<string>> = [];
+        let createdDevices: Array<Omit<DeviceSummary, "hostId">> = [];
+        let iosAvailable = true;
+        const ready: DeviceHost.DeviceHostReady = {
+          nodePath: process.execPath,
+          hub: { origin: "http://127.0.0.1:41234" },
+          devices: {
+            list: Effect.sync(() => ({ devices: [...createdDevices], detail: undefined })),
+            boot: () => Effect.succeed(createdUdid),
+            attach: () => Effect.void,
+            shutdown: () => Effect.void,
+            screenshot: () => Effect.succeed(minimalPng),
+          },
+          helpers: { serveSimAxSettings: null, serveSimCli: null },
+          run: (_cmd, args) =>
+            Effect.sync(() => {
+              runCalls.push(args);
+              if (args.includes("runtimes")) {
+                return { code: 0, stdout: JSON.stringify(runtimesPayload), stderr: "" };
+              }
+              if (args.includes("devicetypes")) {
+                return { code: 0, stdout: JSON.stringify({ devicetypes: [] }), stderr: "" };
+              }
+              if (args[1] === "create") {
+                createdDevices = [
+                  {
+                    id: createdUdid,
+                    platform: "ios",
+                    name: args[2] ?? "iPhone 17e",
+                    version: "iOS 26.5",
+                    booted: false,
+                    physical: false,
+                  },
+                ];
+                return { code: 0, stdout: `${createdUdid}\n`, stderr: "" };
+              }
+              return { code: 1, stdout: "", stderr: "unexpected command" };
+            }),
+        };
+        const host: DeviceHost.DeviceHost["Service"] = {
+          id: LOCAL_DEVICE_HOST_ID,
+          label: "Linux box",
+          summary: Effect.sync(() => ({
+            id: LOCAL_DEVICE_HOST_ID,
+            kind: "local" as const,
+            label: "Linux box",
+            platforms: iosAvailable
+              ? [{ platform: "ios" as const, available: true, runtime: "xsim" as const }]
+              : [
+                  {
+                    platform: "ios" as const,
+                    available: false,
+                    reason: "xtoolbox found, but xsim not installed",
+                  },
+                ],
+            hubInstalled: true,
+            agentDeviceInstalled: true,
+          })),
+          platformAvailability: (platform) => Effect.succeed({ platform, available: iosAvailable }),
+          ensureReady: () => Effect.succeed(ready),
+          ensureAgentReady: () => Effect.succeed({ ...ready, agentDevice: null }),
+          current: Effect.succeed(ready),
+          stopAgent: Effect.void,
+          stop: Effect.void,
+        };
+        const service = yield* DeviceService.makeWithHosts(new Map([[host.id, host]]));
+
+        const created = yield* service.createIosSimulator({});
+        expect(created).toEqual({
+          status: "created",
+          hostId: LOCAL_DEVICE_HOST_ID,
+          deviceId: createdUdid,
+          name: "iPhone 17e",
+          runtimeVersion: "iOS 26.5",
+        });
+        expect(runCalls.find((args) => args[1] === "create")).toEqual([
+          "simctl",
+          "create",
+          "iPhone 17e",
+          "com.apple.CoreSimulator.SimDeviceType.iPhone-17e",
+          "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+        ]);
+        expect((yield* service.state).devices).toHaveLength(1);
+
+        // Missing runtime reports actionable xsim guidance marker
+        runtimesPayload = { runtimes: [] };
+        const missing = yield* service.createIosSimulator({});
+        expect(missing).toEqual({
+          status: "missing_runtime",
+          hostId: LOCAL_DEVICE_HOST_ID,
+          runtime: "xsim",
+        });
+
+        // Unavailable platform fails with DevicePlatformUnavailableError
+        iosAvailable = false;
+        const unavailableErr = yield* service.createIosSimulator({}).pipe(Effect.flip);
+        expect(unavailableErr._tag).toBe("DevicePlatformUnavailableError");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: false }),
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
 });
