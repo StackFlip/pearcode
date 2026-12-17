@@ -11,7 +11,7 @@ Choose a new version greater than the current release. Prerelease suffixes, buil
 
 ## Critical release invariants
 
-- The GitHub Release must contain all six desktop targets and five CLI archives before any optional npm or hosted web publication.
+- The GitHub Release must contain all four Linux and macOS desktop targets and three CLI archives (Windows releases are disabled on Pear Code) before any optional npm or hosted web publication.
 - **Standalone CLI archives & Node pin:** `engines.node` in root `package.json` must stay exact (Node SEA builds reject mismatches). There is no macOS x64 CLI archive (SEA is unsupported there; x64 desktop uses Electron).
 - **Smoke fixture:** `scripts/fixtures/desktop-launch` is intentionally an old SQLite snapshot to verify forward migrations on packaged builds—never regenerate it on schema changes.
 

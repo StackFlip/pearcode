@@ -78,14 +78,16 @@ function planReleaseUpdateManifestMerges(
         output: arm64,
       }),
     ),
-    ...pairArchitectures("Windows", winArm64, winX64).map(
-      ({ channel, arm64, x64 }): ReleaseUpdateManifestMerge => ({
-        platform: "win",
-        primary: x64,
-        secondary: arm64,
-        output: `${channel}.yml`,
-      }),
-    ),
+    ...(winArm64.size > 0 || winX64.size > 0
+      ? pairArchitectures("Windows", winArm64, winX64).map(
+          ({ channel, arm64, x64 }): ReleaseUpdateManifestMerge => ({
+            platform: "win",
+            primary: x64,
+            secondary: arm64,
+            output: `${channel}.yml`,
+          }),
+        )
+      : []),
   ];
 }
 
