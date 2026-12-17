@@ -60,10 +60,9 @@ export function DeviceWorkspace(props: {
       window.setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_LIFETIME_MS);
     } catch (cause: unknown) {
       setScreenshotError(thrownErrorMessage(cause, m) ?? gt`Screenshot capture failed. Try again.`);
-    } finally {
-      capturing.current = false;
-      setScreenshotPending(false);
     }
+    capturing.current = false;
+    setScreenshotPending(false);
   };
   return (
     <>
