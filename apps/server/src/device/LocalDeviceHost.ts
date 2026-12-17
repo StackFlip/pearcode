@@ -23,10 +23,12 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -46,10 +48,13 @@ import { deviceHubNodeArgs } from "./deviceHubNodeArgs.ts";
 import { ensureXsimAgentCli } from "./XsimAgentCli.ts";
 import {
   type XsimAxNode,
+  type XsimBootPhaseUpdate,
   type XsimRunner,
   type XsimRunnerKind,
   parseSimctlAxJson,
   parseSimctlDevicesJson,
+  parseXsimBootPhase,
+  resolveXsimBootPhase,
   resolveXsimEnv,
   resolveXsimRunnerWithStatus,
   resolveXsimServeSocket,
@@ -382,6 +387,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   const runningRef = yield* Ref.make<RunningHost | null>(null);
   const restartDelayRef = yield* Ref.make(0);
   const iosDeviceIdsRef = yield* Ref.make<ReadonlySet<string>>(new Set());
+  const xsimBootFailures = new Map<string, string>();
   const hostId = LOCAL_DEVICE_HOST_ID;
 
   const platformAvailability = Effect.fn("LocalDeviceHost.platformAvailability")(function* (
@@ -886,6 +892,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       readonly stdin?: string;
       readonly maxOutputBytes?: number;
       readonly detached?: boolean | undefined;
+      readonly onStderrChunk?: ((chunk: Uint8Array) => void) | undefined;
     },
   ) => {
     const invocation = simctlInvocation(xsim, simctlArgs);
@@ -916,6 +923,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
           ...(options?.maxOutputBytes === undefined
             ? {}
             : { maxOutputBytes: options.maxOutputBytes }),
+          ...(options?.onStderrChunk === undefined ? {} : { onStderrChunk: options.onStderrChunk }),
         });
       }),
       Effect.map((result) => ({
@@ -994,7 +1002,17 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
                 Effect.orElseSucceed(() => [] as ReadonlyArray<DeviceHost.HostDevice>),
               ),
             ),
-          resolveSocket: (udid) => runPromise(resolveXsimServeSocket(xsimEnv.stateDir, udid)),
+          resolveSocket: (udid) =>
+            runPromise(
+              resolveXsimServeSocket(xsimEnv.stateDir, udid).pipe(
+                Effect.tap((sock) =>
+                  Effect.sync(() => {
+                    if (sock) xsimBootFailures.delete(udid);
+                  }),
+                ),
+              ),
+            ),
+          checkFailureDetail: async (udid) => xsimBootFailures.get(udid) ?? null,
           runSimctl: (simctlArgs, timeoutMs) =>
             runPromise(
               runSimctlWith(xsim, simctlArgs, timeoutMs === undefined ? undefined : { timeoutMs }),
@@ -1270,36 +1288,128 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     cliPath: string,
   ): DeviceHost.DeviceOperations => {
     const xsimEnv = xsimEffectiveEnv(xsim.kind);
+
+    const runXsimBootCommand = Effect.fn("LocalDeviceHost.runXsimBootCommand")(function* (
+      udid: string,
+      onProgress?: (detail: string) => Effect.Effect<void>,
+    ) {
+      xsimBootFailures.delete(udid);
+      if (!onProgress) {
+        return yield* runSimctlWith(xsim, ["boot", udid], { timeoutMs: 300_000 });
+      }
+
+      const updates = yield* Queue.unbounded<XsimBootPhaseUpdate>();
+      let highestRank = -1;
+      let lastMessage: string | null = null;
+      const emitPhase = Effect.fn("LocalDeviceHost.emitXsimBootPhase")(function* (
+        phase: XsimBootPhaseUpdate,
+      ) {
+        if (phase.rank < highestRank) return;
+        if (phase.rank === highestRank && phase.message === lastMessage) return;
+        highestRank = phase.rank;
+        lastMessage = phase.message;
+        yield* onProgress(phase.message).pipe(Effect.ignore);
+      });
+
+      yield* emitPhase({ message: "Starting simulator...", rank: 0 });
+
+      const decoder = new TextDecoder();
+      let stderrLineBuffer = "";
+      const enqueueLine = (line: string) => {
+        const phase = parseXsimBootPhase(line);
+        if (phase) Queue.offerUnsafe(updates, phase);
+      };
+      const onStderrChunk = (chunk: Uint8Array) => {
+        stderrLineBuffer += decoder.decode(chunk, { stream: true });
+        const lines = stderrLineBuffer.split(/[\r\n]+/);
+        stderrLineBuffer = lines.pop() ?? "";
+        for (const line of lines) enqueueLine(line);
+      };
+
+      const drainUpdates = Effect.forever(
+        Queue.take(updates).pipe(Effect.flatMap((phase) => emitPhase(phase))),
+      );
+
+      const pollBootPhasesFile = Effect.forever(
+        Effect.sleep(Duration.millis(500)).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              const phase = resolveXsimBootPhase(xsimEnv.stateDir, udid);
+              if (phase) Queue.offerUnsafe(updates, phase);
+            }),
+          ),
+        ),
+      );
+
+      const consumerFiber = yield* Effect.forkChild(drainUpdates);
+      const pollerFiber = yield* Effect.forkChild(pollBootPhasesFile);
+
+      return yield* runSimctlWith(xsim, ["boot", udid], {
+        timeoutMs: 300_000,
+        onStderrChunk,
+      }).pipe(
+        Effect.tap(() =>
+          Effect.gen(function* () {
+            const trailing = `${stderrLineBuffer}${decoder.decode()}`;
+            if (trailing) enqueueLine(trailing);
+            yield* Fiber.interrupt(pollerFiber);
+            yield* Fiber.interrupt(consumerFiber);
+            const remaining = yield* Queue.clear(updates);
+            for (const phase of remaining) {
+              yield* emitPhase(phase);
+            }
+          }),
+        ),
+        Effect.ensuring(
+          Effect.all([
+            Fiber.interrupt(pollerFiber),
+            Fiber.interrupt(consumerFiber),
+            Queue.shutdown(updates),
+          ]).pipe(Effect.ignore),
+        ),
+      );
+    });
+
     return {
       list: listXsimDevices(xsim).pipe(Effect.map((devices) => ({ devices, detail: undefined }))),
-      boot: Effect.fn("LocalDeviceHost.xsimBoot")(function* (device) {
+      boot: Effect.fn("LocalDeviceHost.xsimBoot")(function* (device, context) {
         const sock = yield* resolveXsimServeSocket(xsimEnv.stateDir, device.id);
-        if (sock) return device.id;
-        const result = yield* runSimctlWith(xsim, ["boot", device.id], { timeoutMs: 300_000 });
+        if (sock) {
+          xsimBootFailures.delete(device.id);
+          return device.id;
+        }
+        const result = yield* runXsimBootCommand(device.id, context?.onProgress);
         if (result.code !== 0) {
+          const diagnostics = (
+            result.stderr.trim() ||
+            result.stdout.trim() ||
+            `simctl boot exited ${result.code}`
+          ).slice(0, 2_000);
+          xsimBootFailures.set(device.id, diagnostics);
           return yield* new DeviceBootError({
             hostId,
             deviceId: device.id,
             reason: result.code === 124 ? "timeout" : "launch_failed",
-            diagnostics: (
-              result.stderr.trim() ||
-              result.stdout.trim() ||
-              `simctl boot exited ${result.code}`
-            ).slice(0, 2_000),
+            diagnostics,
             cause: result,
           });
         }
         return device.id;
       }),
-      attach: Effect.fn("LocalDeviceHost.xsimAttach")(function* (device) {
+      attach: Effect.fn("LocalDeviceHost.xsimAttach")(function* (device, context) {
         const sock = yield* resolveXsimServeSocket(xsimEnv.stateDir, device.id);
-        if (sock) return;
-        const result = yield* runSimctlWith(xsim, ["boot", device.id], { timeoutMs: 300_000 });
+        if (sock) {
+          xsimBootFailures.delete(device.id);
+          return;
+        }
+        const result = yield* runXsimBootCommand(device.id, context?.onProgress);
         if (result.code !== 0) {
+          const detail = result.stderr.trim() || result.stdout.trim() || "xsim attach failed";
+          xsimBootFailures.set(device.id, detail.slice(0, 2_000));
           return yield* new DeviceOperationError({
             operation: "attach",
             reason: "command_failed",
-            cause: new Error(result.stderr.trim() || result.stdout.trim() || "xsim attach failed"),
+            cause: new Error(detail),
           });
         }
       }),

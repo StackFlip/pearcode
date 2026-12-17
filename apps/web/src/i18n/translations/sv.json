@@ -2987,6 +2987,17 @@
   "9d272cd97e977ff6": [["host"], " svarade inte på en hälsokontroll av anslutningen."],
   "be5dcef1ec279e2a": ["Skärmbilden kunde inte tas (", ["status"], "). Försök igen."],
   "8bf1ca24166bd111": ["Enhetslånet upphörde: ", ["reason"]],
+  "a934d7356429962d": [
+    "Could not connect to the simulator video service (",
+    ["detail"],
+    "). Retry to reconnect."
+  ],
+  "28df686812fea85a": "The simulator video service did not start in time. Retry to reconnect.",
+  "7016250642c7efef": [
+    "Could not receive video from the device (",
+    ["detail"],
+    "). Retry to reconnect."
+  ],
   "6c373bba6ca49e44": "Ingen video togs emot från enheten. Återanslut för att försöka igen.",
   "e52ff92016010426": "Kunde inte ta emot enhetens ström. Återanslut för att försöka igen.",
   "e742d2efbebae9a4": "Kunde inte visa enhetens ström. Återanslut för att försöka igen.",
@@ -2996,10 +3007,13 @@
   "9689a1f05388dacc": "Den här webbläsaren kan inte spela upp enhetens WebRTC-ström.",
   "fb333d76045b519b": "Den här enheten är inte längre tillgänglig. Öppna den igen för att fortsätta.",
   "a39d28427152ff07": "Den här Device Hub tillhandahåller inga fasta skärmflöden för Duo.",
+  "df227ceece146567": "The simulator stream failed to start. Retry to reconnect.",
   "f87190afbed03e8a": "Enhetsströmmen slutade ta emot video. Återansluter…",
   "734a300760368b8c": ["Den här webbläsaren kan inte avkoda enhetens ", ["codec"], "-ström."],
   "385b362d0b1d06ed": ["Den här webbläsaren kan inte avkoda Duo-panelens ", ["codec"], "-ström."],
+  "a8e4c797ebe02976": "Waiting for simulator display…",
   "657347e47cac502f": "Videoavkodaren hängde inte med. Återansluter…",
+  "39aefd861b8440bf": "Simulator video stream ended before sending a frame. Reconnecting…",
   "3701c1824a7a9640": "Enhetsströmmen stannade. Återansluter…",
   "8c5e9c0debffcc50": "Anslutningen för enhetsströmmen misslyckades. Återansluter…",
   "b0dca0cc483e966f": "Enhetsströmmen har inte hittat några nätverkskandidater än. Försöker igen…",
@@ -12309,6 +12323,19 @@
   "963270ea5674af4c": ["Försök identifiera enheter på ", ["host"], " igen"],
   "8099dab8fe6291af": ["Detaljer för ", ["host"]],
   "af4a669aaea79520": ["Stäng enhetsvarning för ", ["host"]],
+  "72704e839d4af654": [
+    "Starting ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ":",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "2ee553cf1dcf3374": [
     "Startar ",
     {

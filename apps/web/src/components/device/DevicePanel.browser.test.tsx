@@ -305,4 +305,51 @@ describe("DevicePanel stopping devices", () => {
       .toBeVisible();
     await expect.element(screen.getByText(/xtoolbox simctl runtime add <dmg>/)).toBeVisible();
   });
+
+  it("displays live xsim boot phase progress while opening and offers Retry on terminal boot failure", async () => {
+    setup();
+    const pendingOpen = deferred();
+    const retryOpen = deferred();
+    mocks.open.mockReturnValueOnce(pendingOpen.promise).mockReturnValueOnce(retryOpen.promise);
+    currentState = {
+      ...deviceState,
+      devices: [phone],
+      sessions: [],
+      bootingDevices: [],
+    };
+    await using screen = await render(devicePanel(threadA), { container });
+
+    await click(startButton());
+    currentState = {
+      ...currentState,
+      bootingDevices: [
+        { ...phone, threadId: threadA.threadId, detail: "Pulling runtime image..." },
+      ],
+    };
+    await screen.rerender(devicePanel(threadA));
+    await expect.element(screen.getByText("Pulling runtime image...")).toBeVisible();
+
+    currentState = {
+      ...currentState,
+      bootingDevices: [
+        { ...phone, threadId: threadA.threadId, detail: "Waiting for SpringBoard..." },
+      ],
+    };
+    await screen.rerender(devicePanel(threadA));
+    await expect.element(screen.getByText("Waiting for SpringBoard...")).toBeVisible();
+
+    currentState = {
+      ...currentState,
+      bootingDevices: [],
+    };
+    await act(async () => pendingOpen.settle(failed));
+
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    const retryButton = screen.getByRole("button", { name: "Retry" });
+    await expect.element(retryButton).toBeVisible();
+    await retryButton.click();
+
+    await vi.waitFor(() => expect(mocks.open).toHaveBeenCalledTimes(2));
+    await act(async () => retryOpen.settle(opened));
+  });
 });

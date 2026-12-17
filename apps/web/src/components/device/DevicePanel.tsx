@@ -70,9 +70,11 @@ export function DevicePanel(props: {
   const [operation, setOperation] = useState<{
     readonly scope: string;
     readonly pending: DeviceSummary | null;
+    readonly retryKey: string | null;
     readonly error: string | null;
   } | null>(null);
   const pendingDevice = operation?.scope === scope ? operation.pending : null;
+  const failedOpenKey = operation?.scope === scope && operation.error ? operation.retryKey : null;
   const operationError = operation?.scope === scope ? operation.error : null;
   const pendingDeviceKey = pendingDevice ? deviceKey(pendingDevice) : null;
   // Power-offs act on the environment, not the thread, so they outlive thread switches.
@@ -117,8 +119,11 @@ export function DevicePanel(props: {
   const grouped = groupDevices(state);
   const stoppable = state.devices.filter((device) => device.booted && !device.physical);
 
-  const startOperation = (pending: DeviceSummary | null) => {
-    const started = { scope, pending, error: null };
+  const startOperation = (
+    pending: DeviceSummary | null,
+    retryKey: string | null = pending ? deviceKey(pending) : null,
+  ) => {
+    const started = { scope, pending, retryKey, error: null };
     setOperation(started);
     // Returning to the same thread can start a newer operation before this one settles.
     return (error: string | null) =>
@@ -235,6 +240,13 @@ export function DevicePanel(props: {
 
   const bootingDevices =
     state.bootingDevices?.filter((device) => device.threadId === threadId) ?? [];
+  const pendingBootingDevice = pendingDevice
+    ? bootingDevices.find(
+        (device) => device.hostId === pendingDevice.hostId && device.id === pendingDevice.id,
+      )
+    : bootingDevices.length === 1
+      ? bootingDevices[0]
+      : undefined;
   const { ready: hostReady, busy: hostBusy } = deviceHubReadiness(state);
   const loading = !activeDevice && (pendingDevice !== null || hostBusy || !loaded);
   // Without a first snapshot a failed subscription never settles on its own.
@@ -295,16 +307,28 @@ export function DevicePanel(props: {
             ))}
           </div>
           <DeviceHostUpdates state={state} environmentId={environmentId} />
-          {bootingDevices.length > 0 ? (
+          {bootingDevices.length > 0 && !loading ? (
             <div role="status" className="border-b px-3 py-2 text-xs text-muted-foreground">
-              <T>
-                Starting <Var>{bootingDevices.map((device) => device.name).join(", ")}</Var>… This
-                can take a minute.
-              </T>
+              {bootingDevices.length === 1 && bootingDevices[0]?.detail ? (
+                <T>
+                  Starting <Var>{bootingDevices[0].name}</Var>:{" "}
+                  <Var>{bootingDevices[0].detail}</Var>
+                </T>
+              ) : (
+                <T>
+                  Starting <Var>{bootingDevices.map((device) => device.name).join(", ")}</Var>… This
+                  can take a minute.
+                </T>
+              )}
             </div>
           ) : null}
           {operationError ? (
-            <DeviceNotice onDismiss={() => setOperation(null)}>{operationError}</DeviceNotice>
+            <DeviceNotice
+              onDismiss={() => setOperation(null)}
+              onRetry={failedOpenKey ? () => void selectDevice(failedOpenKey) : undefined}
+            >
+              {operationError}
+            </DeviceNotice>
           ) : null}
           {stopError !== undefined ? (
             <DeviceNotice onDismiss={() => setStopError(undefined)}>{stopError}</DeviceNotice>
@@ -338,12 +362,12 @@ export function DevicePanel(props: {
               message={
                 loadError ??
                 (pendingDevice
-                  ? pendingDevice.booted
-                    ? gt`Opening device…`
-                    : gt`Starting device…`
-                  : state.hostStatus === "installing"
-                    ? (state.hostStatusDetail ?? gt`Installing device support…`)
-                    : gt`Finding devices…`)
+                  ? (pendingBootingDevice?.detail ??
+                    (pendingDevice.booted ? gt`Opening device…` : gt`Starting device…`))
+                  : (pendingBootingDevice?.detail ??
+                    (state.hostStatus === "installing"
+                      ? (state.hostStatusDetail ?? gt`Installing device support…`)
+                      : gt`Finding devices…`)))
               }
               error={loadError !== null}
             >
@@ -519,7 +543,11 @@ export function DevicePanel(props: {
   );
 }
 
-function DeviceNotice(props: { readonly onDismiss: () => void; readonly children: ReactNode }) {
+function DeviceNotice(props: {
+  readonly onDismiss: () => void;
+  readonly onRetry?: (() => void) | undefined;
+  readonly children: ReactNode;
+}) {
   const gt = useGT();
   return (
     <div
@@ -533,6 +561,11 @@ function DeviceNotice(props: { readonly onDismiss: () => void; readonly children
       >
         {props.children}
       </div>
+      {props.onRetry ? (
+        <Button size="micro" variant="ghost" onClick={props.onRetry}>
+          <T>Retry</T>
+        </Button>
+      ) : null}
       <Button
         size="icon-xs"
         variant="ghost"

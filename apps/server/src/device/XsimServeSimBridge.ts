@@ -63,6 +63,7 @@ interface AgentSessionRecord {
 export interface XsimServeSimBridgeOptions {
   readonly listSimulators: () => Promise<ReadonlyArray<HostDevice>>;
   readonly resolveSocket: (udid: string) => Promise<string | null>;
+  readonly checkFailureDetail?: (udid: string) => Promise<string | null>;
   readonly runSimctl: (
     args: ReadonlyArray<string>,
     timeoutMs?: number,
@@ -1293,7 +1294,13 @@ export async function startXsimServeSimBridge(
 
         const sock = await resolveCachedSocket(udid);
         if (!sock) {
-          sendJson(res, 503, { ok: false, error: `No serve.sock found for ${udid}` });
+          const failureDetail = (await options.checkFailureDetail?.(udid))?.trim();
+          sendJson(res, 503, {
+            ok: false,
+            ...(failureDetail
+              ? { terminal: true, error: failureDetail }
+              : { error: `No serve.sock found for ${udid}` }),
+          });
           return;
         }
 
@@ -1343,6 +1350,9 @@ export async function startXsimServeSimBridge(
             sock,
             "/stream.mjpeg",
             (upRes) => {
+              if ((upRes.statusCode ?? 500) >= 500) {
+                invalidateCachedSocket(udid);
+              }
               res.writeHead(upRes.statusCode ?? 200, {
                 "content-type":
                   upRes.headers["content-type"] ?? "multipart/x-mixed-replace; boundary=xsimframe",
@@ -1350,9 +1360,13 @@ export async function startXsimServeSimBridge(
               });
               upRes.pipe(res);
             },
-            () => {
-              if (!res.headersSent) res.writeHead(503);
-              if (!res.destroyed) res.end();
+            (err) => {
+              invalidateCachedSocket(udid);
+              if (!res.headersSent) {
+                sendJson(res, 503, { ok: false, error: err.message });
+              } else if (!res.destroyed) {
+                res.end();
+              }
             },
           );
           const cleanup = () => {
@@ -1369,6 +1383,7 @@ export async function startXsimServeSimBridge(
           let closed = false;
           let hasSentFrame = false;
           let fallbackStarted = false;
+          let lastUpstreamError: string | null = null;
           let detachParser: (() => void) | null = null;
           let resendTimer: ReturnType<typeof setInterval> | null = null;
           let upstreamReq: NodeHttp.ClientRequest | null = null;
@@ -1393,21 +1408,34 @@ export async function startXsimServeSimBridge(
             }
           };
 
+          const ensureStreamHeaders = () => {
+            if (closed || res.destroyed || res.headersSent) return;
+            res.writeHead(200, {
+              "content-type": "application/octet-stream",
+              "cache-control": "no-store, no-transform",
+            });
+            res.flushHeaders?.();
+          };
+
           const cleanup = () => {
             if (closed) return;
             closed = true;
             resetUpstream();
             activeCleanup.delete(cleanup);
-            if (!res.destroyed) res.end();
+            if (!res.destroyed) {
+              if (!res.headersSent) {
+                invalidateCachedSocket(udid);
+                sendJson(res, 503, {
+                  ok: false,
+                  error: lastUpstreamError ?? `xsim-serve video stream unavailable for ${udid}`,
+                });
+              } else {
+                res.end();
+              }
+            }
           };
           activeCleanup.add(cleanup);
           res.on("close", cleanup);
-
-          res.writeHead(200, {
-            "content-type": "application/octet-stream",
-            "cache-control": "no-store, no-transform",
-          });
-          res.flushHeaders?.();
 
           const startMjpegFallback = () => {
             if (closed || fallbackStarted) return;
@@ -1427,6 +1455,13 @@ export async function startXsimServeSimBridge(
                   upRes.destroy();
                   return;
                 }
+                if ((upRes.statusCode ?? 500) !== 200) {
+                  lastUpstreamError ??= `xsim-serve /stream.mjpeg returned ${upRes.statusCode ?? 500}`;
+                  upRes.resume();
+                  cleanup();
+                  return;
+                }
+                ensureStreamHeaders();
                 upstreamRes = upRes;
                 detachParser = attachJpegStreamParser(upRes, (jpeg) => {
                   if (closed || res.destroyed) return;
@@ -1435,9 +1470,15 @@ export async function startXsimServeSimBridge(
                   res.write(encodeAvccEnvelope(AVCC_TAG_SEED, jpeg));
                 });
                 upRes.on("end", cleanup);
-                upRes.on("error", cleanup);
+                upRes.on("error", (err) => {
+                  lastUpstreamError ??= err.message;
+                  cleanup();
+                });
               },
-              cleanup,
+              (err) => {
+                lastUpstreamError ??= err.message;
+                cleanup();
+              },
             );
           };
 
@@ -1455,10 +1496,12 @@ export async function startXsimServeSimBridge(
                 return;
               }
               if ((upRes.statusCode ?? 500) !== 200) {
+                lastUpstreamError = `xsim-serve /stream.xsf0 returned ${upRes.statusCode ?? 500}`;
                 upRes.resume();
                 startMjpegFallback();
                 return;
               }
+              ensureStreamHeaders();
               upstreamRes = upRes;
               resendTimer = setInterval(() => {
                 if (closed || !hasSentFrame || res.destroyed || res.writableNeedDrain) return;
@@ -1517,12 +1560,14 @@ export async function startXsimServeSimBridge(
                 if (!hasSentFrame) startMjpegFallback();
                 else cleanup();
               });
-              upRes.on("error", () => {
+              upRes.on("error", (err) => {
+                lastUpstreamError ??= err.message;
                 if (!hasSentFrame) startMjpegFallback();
                 else cleanup();
               });
             },
-            () => {
+            (err) => {
+              lastUpstreamError ??= err.message;
               if (!hasSentFrame) startMjpegFallback();
               else cleanup();
             },
@@ -1539,7 +1584,13 @@ export async function startXsimServeSimBridge(
         }
         const sock = await resolveCachedSocket(udid);
         if (!sock) {
-          sendJson(res, 503, { ok: false, error: `No serve.sock found for ${udid}` });
+          const failureDetail = (await options.checkFailureDetail?.(udid))?.trim();
+          sendJson(res, 503, {
+            ok: false,
+            ...(failureDetail
+              ? { terminal: true, error: failureDetail }
+              : { error: `No serve.sock found for ${udid}` }),
+          });
           return;
         }
         try {

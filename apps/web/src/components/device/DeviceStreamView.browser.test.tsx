@@ -305,3 +305,84 @@ it("forwards Ctrl+V and Shift+Insert clipboard pastes on avcc iOS sessions", asy
     decoderStub[Symbol.dispose]();
   }
 });
+
+it("displays connecting serve.sock detail and terminal xsim-serve error with a working Retry button", async () => {
+  const registry = AtomRegistry.make();
+  const decoderStub = stubGlobal(
+    "VideoDecoder",
+    class {
+      static isConfigSupported = vi.fn(async () => ({ supported: true }));
+      state = "configured";
+      decodeQueueSize = 0;
+      configure = vi.fn();
+      decode = vi.fn();
+      close = vi.fn();
+    },
+  );
+  const chunkStub = stubGlobal("EncodedVideoChunk", vi.fn());
+
+  let mode: "missing-sock" | "terminal-error" | "hang-open" = "missing-sock";
+  let avccFetchCount = 0;
+  const fetchStub = stubGlobal("fetch", (url: string) => {
+    if (!url.includes("stream.avcc")) return Promise.resolve(new Response("prime"));
+    avccFetchCount += 1;
+    if (mode === "missing-sock") {
+      return Promise.resolve(
+        new Response(JSON.stringify({ ok: false, error: "No serve.sock found for test" }), {
+          status: 503,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    }
+    if (mode === "terminal-error") {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            ok: false,
+            terminal: true,
+            error: "xsim boot failed: runtime image corrupt",
+          }),
+          { status: 503, headers: { "content-type": "application/json" } },
+        ),
+      );
+    }
+    return new Promise<Response>(() => {});
+  });
+  const wsStub = stubGlobal(
+    "WebSocket",
+    class {
+      static OPEN = 1;
+      readyState = 1;
+      onmessage?: (event: { data: ArrayBuffer }) => void;
+      send() {}
+      close() {}
+    },
+  );
+
+  try {
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <div style={{ width: 400, height: 800 }}>{view()}</div>
+      </RegistryContext.Provider>,
+      options,
+    );
+
+    await expect.element(screen.getByText("Waiting for simulator display…")).toBeVisible();
+
+    mode = "terminal-error";
+    await expect.element(screen.getByText("xsim boot failed: runtime image corrupt")).toBeVisible();
+    const retryButton = screen.getByRole("button", { name: "Retry" });
+    await expect.element(retryButton).toBeVisible();
+
+    const callsBeforeRetry = avccFetchCount;
+    mode = "hang-open";
+    await retryButton.click();
+    await vi.waitFor(() => expect(avccFetchCount).toBeGreaterThan(callsBeforeRetry));
+  } finally {
+    registry.dispose();
+    wsStub[Symbol.dispose]();
+    fetchStub[Symbol.dispose]();
+    chunkStub[Symbol.dispose]();
+    decoderStub[Symbol.dispose]();
+  }
+});

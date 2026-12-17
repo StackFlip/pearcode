@@ -452,4 +452,41 @@ describe("ProcessRunner.layer", () => {
         Effect.provide(layerLaunched.pipe(Layer.provideMerge(NodeServices.layer))),
       ),
   );
+
+  it.effect("streams stderr chunks incrementally via onStderrChunk while buffering stderr", () =>
+    Effect.gen(function* () {
+      const seenChunks: Array<string> = [];
+      const decoder = new TextDecoder();
+      const stderrStream = Stream.make(
+        new TextEncoder().encode("Pulling xsim runtime image...\n"),
+        new TextEncoder().encode("[boot 4/5] Waiting for SpringBoard...\n"),
+      );
+      const spawner = ChildProcessSpawner.make(() =>
+        Effect.succeed(
+          makeHandle({
+            stdout: "",
+            stderr: stderrStream,
+            code: 0,
+          }),
+        ),
+      );
+      const runner = yield* ProcessRunner.make().pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      const result = yield* runner.run({
+        command: "xsim",
+        args: ["simctl", "boot", "SIM-1"],
+        onStderrChunk: (chunk) => {
+          seenChunks.push(decoder.decode(chunk, { stream: true }));
+        },
+      });
+      expect(seenChunks).toEqual([
+        "Pulling xsim runtime image...\n",
+        "[boot 4/5] Waiting for SpringBoard...\n",
+      ]);
+      expect(result.stderr).toBe(
+        "Pulling xsim runtime image...\n[boot 4/5] Waiting for SpringBoard...\n",
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

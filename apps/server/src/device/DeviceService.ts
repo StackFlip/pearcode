@@ -1014,27 +1014,32 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           });
         }
       }
-      if (!device.booted && input.boot !== false) {
-        const booting = { ...device, threadId: input.threadId };
-        yield* publish((current) => ({
+      const bootingEntry = { ...device, threadId: input.threadId };
+      const setBooting = (detail?: string) =>
+        publish((current) => ({
           ...current,
           bootingDevices: [
             ...(current.bootingDevices ?? []).filter(
-              (entry) => entry.hostId !== booting.hostId || entry.id !== booting.id,
+              (entry) => entry.hostId !== bootingEntry.hostId || entry.id !== bootingEntry.id,
             ),
-            booting,
+            detail === undefined ? bootingEntry : { ...bootingEntry, detail },
           ],
-        }));
-        const bootedId = yield* ready.devices.boot(device, context).pipe(
-          Effect.ensuring(
-            publish((current) => ({
-              ...current,
-              bootingDevices: (current.bootingDevices ?? []).filter(
-                (entry) => entry.hostId !== booting.hostId || entry.id !== booting.id,
-              ),
-            })),
-          ),
-        );
+        })).pipe(Effect.asVoid);
+      const clearBooting = publish((current) => ({
+        ...current,
+        bootingDevices: (current.bootingDevices ?? []).filter(
+          (entry) => entry.hostId !== bootingEntry.hostId || entry.id !== bootingEntry.id,
+        ),
+      })).pipe(Effect.asVoid);
+
+      if (!device.booted && input.boot !== false) {
+        yield* setBooting();
+        const bootedId = yield* ready.devices
+          .boot(device, {
+            ...context,
+            onProgress: (detail) => setBooting(detail),
+          })
+          .pipe(Effect.ensuring(clearBooting));
         state = yield* refresh(ready);
         const bootedPlatform = device.platform;
         const status = state.hostStatuses[host.id];
@@ -1048,7 +1053,18 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           return yield* missingAfterRefresh(state, host.id, bootedId, bootedPlatform);
         }
       } else if (device.booted) {
-        yield* ready.devices.attach(device);
+        let attachedBooting = false;
+        yield* ready.devices
+          .attach(device, {
+            ...context,
+            onProgress: (detail) => {
+              attachedBooting = true;
+              return setBooting(detail);
+            },
+          })
+          .pipe(
+            Effect.ensuring(Effect.suspend(() => (attachedBooting ? clearBooting : Effect.void))),
+          );
       }
       if (hosts.get(host.id) !== host)
         return yield* new DeviceHostUnavailableError({

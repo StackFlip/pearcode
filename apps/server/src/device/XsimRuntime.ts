@@ -8,6 +8,7 @@ import { DeviceId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
@@ -567,6 +568,81 @@ export const resolveXsimServeSocket = Effect.fn("XsimRuntime.resolveXsimServeSoc
   const fallback = NodePath.join(deviceDir, "session", "serve.sock");
   return isUnixSocket(fallback) ? fallback : null;
 });
+
+export interface XsimBootPhaseUpdate {
+  readonly message: string;
+  readonly rank: number;
+}
+
+const XsimBootPhasesFileSchema = Schema.Struct({
+  phases_ms: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+});
+const decodeXsimBootPhasesFile = Schema.decodeUnknownOption(
+  Schema.fromJsonString(XsimBootPhasesFileSchema),
+);
+
+/** Parses a single `xsim` stderr progress line into a normalized user-facing phase update. */
+export const parseXsimBootPhase = (line: string): XsimBootPhaseUpdate | null => {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  if (/pulling\s+(?:xsim\s+)?runtime\s+image\b/i.test(trimmed)) {
+    return { message: "Pulling runtime image...", rank: 1 };
+  }
+  if (
+    /\[boot\s+[45]\/5\]/i.test(trimmed) ||
+    /\bspringboard\b/i.test(trimmed) ||
+    /\bfirst guest display frame rendered\b/i.test(trimmed)
+  ) {
+    return { message: "Waiting for SpringBoard...", rank: 3 };
+  }
+  if (
+    /\[boot\s+[1-3]\/5\]/i.test(trimmed) ||
+    /\bguest launchd environment initialized\b/i.test(trimmed) ||
+    /\bstarting (?:host display|xsim|container|simulator)\b/i.test(trimmed)
+  ) {
+    return { message: "Starting simulator...", rank: 2 };
+  }
+  return null;
+};
+
+/** Formats a single `xsim` stderr line into a user-facing phase message, or `null`. */
+export const parseXsimBootPhaseMessage = (line: string): string | null =>
+  parseXsimBootPhase(line)?.message ?? null;
+
+/** Parses `boot-phases.json` contents into a normalized boot phase update, or `null`. */
+export const parseXsimBootPhasesFile = (raw: string): XsimBootPhaseUpdate | null => {
+  const parsed = Option.getOrNull(decodeXsimBootPhasesFile(raw));
+  const phases = parsed?.phases_ms;
+  if (!phases) return null;
+  if (
+    typeof phases.first_frame_ms === "number" ||
+    typeof phases.register_and_import_ui_ms === "number"
+  ) {
+    return { message: "Waiting for SpringBoard...", rank: 3 };
+  }
+  if (typeof phases.darlingserver_ready_ms === "number" || Object.keys(phases).length > 0) {
+    return { message: "Starting simulator...", rank: 2 };
+  }
+  return null;
+};
+
+/** Reads the latest `boot-phases.json` phase for `udid` under `stateDir`, or `null`. */
+export const resolveXsimBootPhase = (
+  stateDir: string,
+  udid: string,
+): XsimBootPhaseUpdate | null => {
+  for (const candidate of [
+    NodePath.join(stateDir, "devices", udid, "session", "boot-phases.json"),
+    NodePath.join(stateDir, "sessions", udid, "boot-phases.json"),
+  ]) {
+    const raw = readOptionalUtf8(candidate);
+    if (raw !== null) {
+      const phase = parseXsimBootPhasesFile(raw);
+      if (phase) return phase;
+    }
+  }
+  return null;
+};
 
 /** Formats a CoreSimulator runtime identifier such as `com.apple.CoreSimulator.SimRuntime.iOS-18-5`. */
 export const formatRuntimeVersion = (runtimeKey: string): string => {

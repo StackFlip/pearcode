@@ -3632,6 +3632,17 @@
   "9d272cd97e977ff6": [["host"], " nie odpowiedział na kontrolę stanu połączenia."],
   "be5dcef1ec279e2a": ["Nie udało się zrobić zrzutu ekranu (", ["status"], "). Spróbuj ponownie."],
   "8bf1ca24166bd111": ["Dzierżawa urządzenia została zakończona: ", ["reason"]],
+  "a934d7356429962d": [
+    "Could not connect to the simulator video service (",
+    ["detail"],
+    "). Retry to reconnect."
+  ],
+  "28df686812fea85a": "The simulator video service did not start in time. Retry to reconnect.",
+  "7016250642c7efef": [
+    "Could not receive video from the device (",
+    ["detail"],
+    "). Retry to reconnect."
+  ],
   "6c373bba6ca49e44": "Nie odebrano wideo z urządzenia. Połącz się ponownie, aby spróbować jeszcze raz.",
   "e52ff92016010426": "Nie udało się odebrać strumienia urządzenia. Połącz się ponownie, aby spróbować ponownie.",
   "e742d2efbebae9a4": "Nie udało się wyświetlić strumienia urządzenia. Połącz się ponownie, aby spróbować ponownie.",
@@ -3641,6 +3652,7 @@
   "9689a1f05388dacc": "Ta przeglądarka nie może odtwarzać strumienia WebRTC tego urządzenia.",
   "fb333d76045b519b": "To urządzenie nie jest już dostępne. Otwórz je ponownie, aby kontynuować.",
   "a39d28427152ff07": "Ten Device Hub nie udostępnia stałych strumieni obrazu Duo.",
+  "df227ceece146567": "The simulator stream failed to start. Retry to reconnect.",
   "f87190afbed03e8a": "Strumień urządzenia przestał odbierać wideo. Ponowne łączenie…",
   "734a300760368b8c": [
     "Ta przeglądarka nie może dekodować strumienia ",
@@ -3648,7 +3660,9 @@
     " tego urządzenia."
   ],
   "385b362d0b1d06ed": ["Ta przeglądarka nie może dekodować strumienia ", ["codec"], " panelu Duo."],
+  "a8e4c797ebe02976": "Waiting for simulator display…",
   "657347e47cac502f": "Dekoder wideo nie nadążał. Ponowne łączenie…",
+  "39aefd861b8440bf": "Simulator video stream ended before sending a frame. Reconnecting…",
   "3701c1824a7a9640": "Strumień urządzenia się zatrzymał. Ponowne łączenie…",
   "8c5e9c0debffcc50": "Połączenie strumienia urządzenia nie powiodło się. Ponowne łączenie…",
   "b0dca0cc483e966f": "Strumień urządzenia nie znalazł jeszcze kandydatów sieciowych. Ponawianie…",
@@ -13410,6 +13424,19 @@
   "963270ea5674af4c": ["Ponów wykrywanie urządzeń na hoście ", ["host"]],
   "8099dab8fe6291af": ["Szczegóły hosta ", ["host"]],
   "af4a669aaea79520": ["Odrzuć ostrzeżenie urządzenia dla hosta ", ["host"]],
+  "72704e839d4af654": [
+    "Starting ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ":",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "2ee553cf1dcf3374": [
     "Uruchamianie ",
     {

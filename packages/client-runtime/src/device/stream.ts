@@ -132,6 +132,8 @@ export interface DeviceStreamTarget {
 export type DeviceHardwareButton = "home" | "back" | "recents" | "power" | "appSwitcher";
 
 const RETRY_DELAY_MS = 1_000;
+const EARLY_RETRY_DELAYS_MS = [150, 300, 500, RETRY_DELAY_MS] as const;
+const SERVE_SOCK_CONNECT_TIMEOUT_MS = 8_000;
 const FIRST_FRAME_TIMEOUT_MS = 15_000;
 // A WebRTC feed that shows no frame for this long is reconnected; checked
 // every WEBRTC_STALL_CHECK_MS, so a transient `disconnected` peer that
@@ -439,6 +441,7 @@ export function createDeviceStreamClient(
   let socket: WebSocket | null = null;
   let controller: AbortController | null = null;
   const retryTimers = new Map<"video" | "input", ReturnType<typeof setTimeout>>();
+  const retryAttempts = { video: 0, input: 0 };
   let primeController: AbortController | null = null;
   let videoDecoder: VideoDecoder | null = null;
   let decodedVideoGeneration: number | null = null;
@@ -458,6 +461,8 @@ export function createDeviceStreamClient(
   let generation = 0;
   let decoderEpoch = 0;
   let frameTimer: ReturnType<typeof setTimeout> | null = null;
+  let serveSockTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastConnectingError: string | undefined;
   let videoReadTimer: ReturnType<typeof setTimeout> | null = null;
   let mjpegImage: HTMLImageElement | null = null;
   let releaseImage: (() => void) | null = null;
@@ -513,6 +518,25 @@ export function createDeviceStreamClient(
     frameTimer = null;
   };
 
+  const clearServeSockTimer = () => {
+    if (serveSockTimer !== null) clearTimeout(serveSockTimer);
+    serveSockTimer = null;
+  };
+
+  const startServeSockTimer = () => {
+    if (serveSockTimer !== null || stopped) return;
+    serveSockTimer = setTimeout(() => {
+      serveSockTimer = null;
+      fail(
+        lastConnectingError && !/^stream \d+$/.test(lastConnectingError)
+          ? resolve(
+              msg`Could not connect to the simulator video service (${{ detail: lastConnectingError }}). Retry to reconnect.`,
+            )
+          : resolve(msg("The simulator video service did not start in time. Retry to reconnect.")),
+      );
+    }, SERVE_SOCK_CONNECT_TIMEOUT_MS);
+  };
+
   const fail = (detail: string) => {
     if (stopped) return;
     stop();
@@ -527,7 +551,13 @@ export function createDeviceStreamClient(
         () =>
           mjpegIfWebRtcStalls
             ? webRtcToMjpeg()
-            : fail(resolve(msg("No video received from the device. Reconnect to try again."))),
+            : fail(
+                lastConnectingError && !/^stream \d+$/.test(lastConnectingError)
+                  ? resolve(
+                      msg`Could not receive video from the device (${{ detail: lastConnectingError }}). Retry to reconnect.`,
+                    )
+                  : resolve(msg("No video received from the device. Reconnect to try again.")),
+              ),
         mjpegIfWebRtcStalls ? IOS_WEBRTC_TRIAL_TIMEOUT_MS : FIRST_FRAME_TIMEOUT_MS,
       );
     }
@@ -537,6 +567,9 @@ export function createDeviceStreamClient(
   const frameReceived = () => {
     if (firstFrame) return;
     firstFrame = true;
+    retryAttempts.video = 0;
+    lastConnectingError = undefined;
+    clearServeSockTimer();
     clearFrameTimer();
     setStatus("streaming");
   };
@@ -734,15 +767,18 @@ export function createDeviceStreamClient(
 
   const scheduleRetry = (channel: "video" | "input", run: () => void, immediate = false) => {
     if (stopped || retryTimers.has(channel)) return;
+    const delay = immediate
+      ? 0
+      : EARLY_RETRY_DELAYS_MS[Math.min(retryAttempts[channel], EARLY_RETRY_DELAYS_MS.length - 1)]!;
+    if (!immediate) {
+      retryAttempts[channel] += 1;
+    }
     retryTimers.set(
       channel,
-      setTimeout(
-        () => {
-          retryTimers.delete(channel);
-          run();
-        },
-        immediate ? 0 : RETRY_DELAY_MS,
-      ),
+      setTimeout(() => {
+        retryTimers.delete(channel);
+        run();
+      }, delay),
     );
   };
 
@@ -765,6 +801,7 @@ export function createDeviceStreamClient(
       controller === videoController;
     let retryDetail: string | undefined;
     let leaseEnd: string | undefined;
+    let gotStreamOk = false;
     try {
       const response = await fetch(httpUrl(videoPath), {
         signal: videoController.signal,
@@ -800,7 +837,27 @@ export function createDeviceStreamClient(
         );
         return;
       }
-      if (!response.ok || !response.body) throw new Error(`stream ${response.status}`);
+      if (!response.ok || !response.body) {
+        const payload = (await response.json().catch(() => null)) as {
+          readonly error?: unknown;
+          readonly terminal?: unknown;
+        } | null;
+        const serverError =
+          typeof payload?.error === "string" && payload.error.trim().length > 0
+            ? payload.error.trim()
+            : undefined;
+        await response.body?.cancel().catch(() => {});
+        if (!isCurrent()) return;
+        if (payload?.terminal === true) {
+          return fail(
+            serverError ??
+              resolve(msg("The simulator stream failed to start. Retry to reconnect.")),
+          );
+        }
+        throw new Error(serverError ?? `stream ${response.status}`);
+      }
+      gotStreamOk = true;
+      clearServeSockTimer();
       const reader = response.body.getReader();
       for (;;) {
         // An AVCC body can stay open after its helper stops producing frames.
@@ -881,12 +938,30 @@ export function createDeviceStreamClient(
       }
     } catch (cause) {
       if (!isCurrent()) return;
-      retryDetail ??= videoController.signal.aborted
-        ? resolve(msg("Video decoder fell behind. Reconnecting…"))
-        : (cause as Error).message;
+      if (!gotStreamOk && !videoController.signal.aborted) {
+        const rawMessage = cause instanceof Error ? cause.message : String(cause);
+        lastConnectingError = rawMessage;
+        retryDetail ??= /^No serve\.sock found/i.test(rawMessage)
+          ? resolve(msg("Waiting for simulator display…"))
+          : rawMessage;
+        startServeSockTimer();
+      } else {
+        retryDetail ??= videoController.signal.aborted
+          ? resolve(msg("Video decoder fell behind. Reconnecting…"))
+          : (cause as Error).message;
+        if (!videoController.signal.aborted) {
+          lastConnectingError ??= retryDetail;
+        }
+      }
     }
     if (isCurrent()) {
       if (leaseEnd !== undefined) return fail(leaseEnded(leaseEnd, resolve));
+      if (!firstFrame) {
+        retryDetail ??= resolve(
+          msg("Simulator video stream ended before sending a frame. Reconnecting…"),
+        );
+        lastConnectingError ??= retryDetail;
+      }
       controller = null;
       videoController.abort();
       closeDecoder();
@@ -1229,6 +1304,7 @@ export function createDeviceStreamClient(
     iosInputUnavailable = false;
     ws.onopen = () => {
       opened = true;
+      retryAttempts.input = 0;
     };
     ws.onmessage = (event) => {
       if (stopped || socket !== ws) return;
@@ -1325,6 +1401,7 @@ export function createDeviceStreamClient(
     ws.onopen = () => {
       if (stopped || socket !== ws) return;
       opened = true;
+      retryAttempts.input = 0;
       if (!inputOnly) connecting();
       events.onInputConnected(true);
     };
@@ -1412,6 +1489,10 @@ export function createDeviceStreamClient(
     stopped = false;
     generation++;
     configuring = false;
+    retryAttempts.video = 0;
+    retryAttempts.input = 0;
+    lastConnectingError = undefined;
+    clearServeSockTimer();
     iosInputAdmitted = false;
     iosInputUnavailable = false;
     heldIosModifiers.clear();
@@ -1446,6 +1527,10 @@ export function createDeviceStreamClient(
     panelSinks = null;
     mjpeg = false;
     mjpegIfWebRtcStalls = false;
+    retryAttempts.video = 0;
+    retryAttempts.input = 0;
+    lastConnectingError = undefined;
+    clearServeSockTimer();
     clearFrameTimer();
     if (videoReadTimer !== null) clearTimeout(videoReadTimer);
     videoReadTimer = null;

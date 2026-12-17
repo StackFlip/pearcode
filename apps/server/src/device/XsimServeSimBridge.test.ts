@@ -1031,4 +1031,68 @@ describe("XsimServeSimBridge", () => {
         }),
       ),
   );
+
+  it.effect(
+    "returns terminal 503 failure detail when no socket exists and returns 503 on dead upstream serve.sock instead of empty HTTP 200",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "xsim-bridge-err-"));
+        try {
+          const udid = "XSIM-DEAD-UPSTREAM";
+          let failureReason: string | null = "xsim boot crashed: runtime image corrupt";
+          const deadSocketPath = NodePath.join(tmpDir, "missing.sock");
+          let resolveToSocket: string | null = null;
+
+          const bridge = yield* Effect.acquireRelease(
+            Effect.promise(() =>
+              startXsimServeSimBridge({
+                listSimulators: async () => [],
+                resolveSocket: async () => resolveToSocket,
+                checkFailureDetail: async (requested) =>
+                  requested === udid ? failureReason : null,
+                runSimctl: async () => ({ stdout: "", stderr: "", code: 0 }),
+                fetchAx: async () => [],
+              }),
+            ),
+            (handle) => Effect.promise(() => handle.stop()),
+          );
+
+          // Terminal failure detail surfaced immediately when serve.sock is missing.
+          const terminalRes = yield* Effect.promise(() =>
+            fetch(`${bridge.origin}/vendor/serve-sim/helper/${udid}/stream.avcc`, {
+              headers: { authorization: `Bearer ${bridge.token}` },
+            }),
+          );
+          assert.equal(terminalRes.status, 503);
+          const terminalJson = (yield* Effect.promise(() => terminalRes.json())) as {
+            ok: boolean;
+            terminal?: boolean;
+            error: string;
+          };
+          assert.deepEqual(terminalJson, {
+            ok: false,
+            terminal: true,
+            error: "xsim boot crashed: runtime image corrupt",
+          });
+
+          // Dead/unlistening serve.sock returns 503 JSON and invalidates socket cache instead of empty 200.
+          failureReason = null;
+          resolveToSocket = deadSocketPath;
+          const deadUpstreamRes = yield* Effect.promise(() =>
+            fetch(`${bridge.origin}/vendor/serve-sim/helper/${udid}/stream.avcc`, {
+              headers: { authorization: `Bearer ${bridge.token}` },
+            }),
+          );
+          assert.equal(deadUpstreamRes.status, 503);
+          const deadJson = (yield* Effect.promise(() => deadUpstreamRes.json())) as {
+            ok: boolean;
+            error: string;
+          };
+          assert.equal(deadJson.ok, false);
+          assert.ok(deadJson.error.length > 0);
+        } finally {
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
 });

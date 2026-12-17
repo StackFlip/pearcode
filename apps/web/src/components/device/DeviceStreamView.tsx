@@ -535,7 +535,11 @@ export function DeviceStreamView(props: {
               name={props.deviceName ?? gt`Device`}
               description={props.deviceDescription ?? ""}
               stage="stream"
-              message={status === "error" ? (detail ?? gt`Stream failed.`) : gt`Connecting video…`}
+              message={
+                status === "error"
+                  ? (detail ?? gt`Stream failed.`)
+                  : (detail ?? gt`Connecting video…`)
+              }
               error={status === "error"}
             >
               {status === "error" ? (
@@ -548,7 +552,7 @@ export function DeviceStreamView(props: {
                     session?.reconnect();
                   }}
                 >
-                  <T>Reconnect</T>
+                  {hasFrame ? <T>Reconnect</T> : <T>Retry</T>}
                 </Button>
               ) : null}
             </DeviceLoadingView>

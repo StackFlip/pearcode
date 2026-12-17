@@ -2690,6 +2690,17 @@
     ")。もう一度お試しください。"
   ],
   "8bf1ca24166bd111": ["デバイスのリースが終了しました: ", ["reason"]],
+  "a934d7356429962d": [
+    "Could not connect to the simulator video service (",
+    ["detail"],
+    "). Retry to reconnect."
+  ],
+  "28df686812fea85a": "The simulator video service did not start in time. Retry to reconnect.",
+  "7016250642c7efef": [
+    "Could not receive video from the device (",
+    ["detail"],
+    "). Retry to reconnect."
+  ],
   "6c373bba6ca49e44": "デバイスから映像を受信していません。再接続してもう一度お試しください。",
   "e52ff92016010426": "デバイスのストリームを受信できませんでした。再接続してもう一度お試しください。",
   "e742d2efbebae9a4": "デバイスのストリームを表示できませんでした。再接続してもう一度お試しください。",
@@ -2699,6 +2710,7 @@
   "9689a1f05388dacc": "このブラウザーはこのデバイスの WebRTC ストリームを再生できません。",
   "fb333d76045b519b": "このデバイスは利用できなくなりました。続けるにはもう一度開いてください。",
   "a39d28427152ff07": "この Device Hub は固定の Duo ディスプレイフィードを提供していません。",
+  "df227ceece146567": "The simulator stream failed to start. Retry to reconnect.",
   "f87190afbed03e8a": "デバイスのストリームが映像を受信しなくなりました。再接続しています…",
   "734a300760368b8c": [
     "このブラウザーはこのデバイスの ",
@@ -2710,7 +2722,9 @@
     ["codec"],
     " ストリームをデコードできません。"
   ],
+  "a8e4c797ebe02976": "Waiting for simulator display…",
   "657347e47cac502f": "ビデオデコーダーの処理が遅れています。再接続しています…",
+  "39aefd861b8440bf": "Simulator video stream ended before sending a frame. Reconnecting…",
   "3701c1824a7a9640": "デバイスのストリームが停止しました。再接続しています…",
   "8c5e9c0debffcc50": "デバイスのストリーム接続に失敗しました。再接続しています…",
   "b0dca0cc483e966f": "デバイスのストリームでネットワーク候補がまだ見つかりません。再試行しています…",
@@ -11812,6 +11826,19 @@
   "963270ea5674af4c": [["host"], " でデバイスの検出を再試行"],
   "8099dab8fe6291af": [["host"], " の詳細"],
   "af4a669aaea79520": [["host"], " のデバイスの警告を閉じる"],
+  "72704e839d4af654": [
+    "Starting ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ":",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "2ee553cf1dcf3374": [
     {
       "i": 1,

@@ -2574,6 +2574,17 @@
   "9d272cd97e977ff6": [["host"], " 未响应连接健康检查。"],
   "be5dcef1ec279e2a": ["截屏失败（", ["status"], "），请重试。"],
   "8bf1ca24166bd111": ["设备租用已结束：", ["reason"]],
+  "a934d7356429962d": [
+    "Could not connect to the simulator video service (",
+    ["detail"],
+    "). Retry to reconnect."
+  ],
+  "28df686812fea85a": "The simulator video service did not start in time. Retry to reconnect.",
+  "7016250642c7efef": [
+    "Could not receive video from the device (",
+    ["detail"],
+    "). Retry to reconnect."
+  ],
   "6c373bba6ca49e44": "未收到来自设备的视频，请重新连接后重试。",
   "e52ff92016010426": "无法接收设备画面，请重新连接后重试。",
   "e742d2efbebae9a4": "无法显示设备画面，请重新连接后重试。",
@@ -2583,10 +2594,13 @@
   "9689a1f05388dacc": "此浏览器无法播放该设备的 WebRTC 画面。",
   "fb333d76045b519b": "此设备已不可用。请重新打开以继续。",
   "a39d28427152ff07": "此 Device Hub 不提供固定的 Duo 显示画面。",
+  "df227ceece146567": "The simulator stream failed to start. Retry to reconnect.",
   "f87190afbed03e8a": "已无法接收设备画面，正在重新连接…",
   "734a300760368b8c": ["此浏览器无法解码此设备的 ", ["codec"], " 视频流。"],
   "385b362d0b1d06ed": ["此浏览器无法解码 Duo 面板的 ", ["codec"], " 视频流。"],
+  "a8e4c797ebe02976": "Waiting for simulator display…",
   "657347e47cac502f": "视频解码速度不足，正在重新连接…",
+  "39aefd861b8440bf": "Simulator video stream ended before sending a frame. Reconnecting…",
   "3701c1824a7a9640": "设备画面已卡住，正在重新连接…",
   "8c5e9c0debffcc50": "设备画面连接失败，正在重新连接…",
   "b0dca0cc483e966f": "设备画面尚未找到可用的网络候选，正在重试…",
@@ -11424,6 +11438,19 @@
   "963270ea5674af4c": ["重试 ", ["host"], " 上的设备发现"],
   "8099dab8fe6291af": [["host"], " 的详情"],
   "af4a669aaea79520": ["关闭 ", ["host"], " 的设备警告"],
+  "72704e839d4af654": [
+    "Starting ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ":",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "2ee553cf1dcf3374": [
     "正在启动 ",
     {

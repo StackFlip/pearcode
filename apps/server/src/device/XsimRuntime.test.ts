@@ -25,7 +25,11 @@ import {
   parseSimctlDevicesJson,
   parseSimctlDeviceTypesJson,
   parseSimctlRuntimesJson,
+  parseXsimBootPhase,
+  parseXsimBootPhaseMessage,
+  parseXsimBootPhasesFile,
   pickUniqueSimulatorName,
+  resolveXsimBootPhase,
   resolveXsimEnv,
   resolveXsimRunner,
   resolveXsimRunnerWithStatus,
@@ -767,5 +771,76 @@ describe("XsimRuntime", () => {
       unmasked[i] = unmasked[i]! ^ maskKey[i % 4]!;
     }
     assert.deepEqual(unmasked, Buffer.from(inputEvt));
+  });
+
+  it("parses xsim stderr lines and boot-phases.json into normalized boot phases", () => {
+    assert.deepEqual(
+      parseXsimBootPhase("Pulling xsim runtime image ghcr.io/org/xsim:latest via podman..."),
+      { message: "Pulling runtime image...", rank: 1 },
+    );
+    assert.equal(
+      parseXsimBootPhaseMessage("[boot 2/5] Starting host display, audio, and power daemons..."),
+      "Starting simulator...",
+    );
+    assert.deepEqual(parseXsimBootPhase("  [guest] guest launchd environment initialized"), {
+      message: "Starting simulator...",
+      rank: 2,
+    });
+    assert.deepEqual(
+      parseXsimBootPhase("[boot 4/5] Waiting for guest launchd_sim and first SpringBoard frame..."),
+      { message: "Waiting for SpringBoard...", rank: 3 },
+    );
+    assert.equal(
+      parseXsimBootPhaseMessage("  [guest] SpringBoard UI jobs dispatched"),
+      "Waiting for SpringBoard...",
+    );
+    assert.isNull(parseXsimBootPhase("   "));
+    assert.isNull(parseXsimBootPhaseMessage("diagnostic noise line"));
+
+    assert.deepEqual(
+      parseXsimBootPhasesFile(JSON.stringify({ phases_ms: { darlingserver_ready_ms: 4200 } })),
+      { message: "Starting simulator...", rank: 2 },
+    );
+    assert.deepEqual(
+      parseXsimBootPhasesFile(
+        JSON.stringify({
+          phases_ms: { darlingserver_ready_ms: 4200, register_and_import_ui_ms: 9100 },
+        }),
+      ),
+      { message: "Waiting for SpringBoard...", rank: 3 },
+    );
+    assert.isNull(parseXsimBootPhasesFile("not json"));
+
+    const stateDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "xsim-boot-phases-"));
+    try {
+      const udid = "SIM-PHASES-1";
+      assert.isNull(resolveXsimBootPhase(stateDir, udid));
+      const sessionDir = NodePath.join(stateDir, "devices", udid, "session");
+      NodeFS.mkdirSync(sessionDir, { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(sessionDir, "boot-phases.json"),
+        JSON.stringify({ phases_ms: { first_frame_ms: 14_500 } }),
+        "utf8",
+      );
+      assert.deepEqual(resolveXsimBootPhase(stateDir, udid), {
+        message: "Waiting for SpringBoard...",
+        rank: 3,
+      });
+
+      const aliasUdid = "SIM-PHASES-ALIAS";
+      const aliasDir = NodePath.join(stateDir, "sessions", aliasUdid);
+      NodeFS.mkdirSync(aliasDir, { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(aliasDir, "boot-phases.json"),
+        JSON.stringify({ phases_ms: { darlingserver_ready_ms: 3_000 } }),
+        "utf8",
+      );
+      assert.deepEqual(resolveXsimBootPhase(stateDir, aliasUdid), {
+        message: "Starting simulator...",
+        rank: 2,
+      });
+    } finally {
+      NodeFS.rmSync(stateDir, { recursive: true, force: true });
+    }
   });
 });

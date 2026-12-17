@@ -2976,6 +2976,17 @@
   "9d272cd97e977ff6": [["host"], " não respondeu a uma verificação de integridade da conexão."],
   "be5dcef1ec279e2a": ["Falha ao capturar a tela (", ["status"], "). Tente novamente."],
   "8bf1ca24166bd111": ["Concessão do dispositivo encerrada: ", ["reason"]],
+  "a934d7356429962d": [
+    "Could not connect to the simulator video service (",
+    ["detail"],
+    "). Retry to reconnect."
+  ],
+  "28df686812fea85a": "The simulator video service did not start in time. Retry to reconnect.",
+  "7016250642c7efef": [
+    "Could not receive video from the device (",
+    ["detail"],
+    "). Retry to reconnect."
+  ],
   "6c373bba6ca49e44": "Nenhum vídeo recebido do dispositivo. Reconecte para tentar novamente.",
   "e52ff92016010426": "Não foi possível receber o stream do dispositivo. Reconecte para tentar novamente.",
   "e742d2efbebae9a4": "Não foi possível exibir o stream do dispositivo. Reconecte para tentar novamente.",
@@ -2985,6 +2996,7 @@
   "9689a1f05388dacc": "Este navegador não consegue reproduzir o stream WebRTC deste dispositivo.",
   "fb333d76045b519b": "Este dispositivo não está mais disponível. Abra-o novamente para continuar.",
   "a39d28427152ff07": "Este Device Hub não fornece feeds fixos das telas do Duo.",
+  "df227ceece146567": "The simulator stream failed to start. Retry to reconnect.",
   "f87190afbed03e8a": "O stream do dispositivo parou de receber vídeo. Reconectando…",
   "734a300760368b8c": [
     "Este navegador não consegue decodificar o stream ",
@@ -2996,7 +3008,9 @@
     ["codec"],
     " da tela do Duo."
   ],
+  "a8e4c797ebe02976": "Waiting for simulator display…",
   "657347e47cac502f": "O decodificador de vídeo ficou para trás. Reconectando…",
+  "39aefd861b8440bf": "Simulator video stream ended before sending a frame. Reconnecting…",
   "3701c1824a7a9640": "O stream do dispositivo travou. Reconectando…",
   "8c5e9c0debffcc50": "Falha na conexão do stream do dispositivo. Reconectando…",
   "b0dca0cc483e966f": "O stream do dispositivo ainda não encontrou candidatos de rede. Tentando novamente…",
@@ -12397,6 +12411,19 @@
   "963270ea5674af4c": ["Tentar a descoberta de dispositivos em ", ["host"], " novamente"],
   "8099dab8fe6291af": ["Detalhes de ", ["host"]],
   "af4a669aaea79520": ["Dispensar aviso de dispositivo de ", ["host"]],
+  "72704e839d4af654": [
+    "Starting ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ":",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "2ee553cf1dcf3374": [
     "Iniciando ",
     {

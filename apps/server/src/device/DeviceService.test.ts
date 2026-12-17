@@ -2526,4 +2526,109 @@ describe("custom host agent entryPath forwarding", () => {
         ),
       ),
   );
+
+  it.effect(
+    "streams live boot and attach phase details through bootingDevices and clears them on settle",
+    () =>
+      Effect.gen(function* () {
+        let iosDevice: DeviceHost.HostDevice = {
+          id: DeviceId.make("XSIM-PHASE-1"),
+          platform: "ios",
+          name: "iPhone 17e",
+          version: "iOS 26.5",
+          booted: false,
+          physical: false,
+        };
+        const bootGate = yield* Deferred.make<void>();
+        const attachGate = yield* Deferred.make<void>();
+        const observedDetails: Array<Array<string | undefined>> = [];
+
+        const ready: DeviceHost.DeviceHostReady = {
+          nodePath: process.execPath,
+          hub: { origin: "http://127.0.0.1:1", token: "xsim-token" },
+          helpers: { serveSimAxSettings: null, serveSimCli: null },
+          devices: {
+            list: Effect.sync(() => ({ devices: [iosDevice], detail: undefined })),
+            boot: Effect.fn("boot")(function* (_device, context) {
+              yield* context?.onProgress?.("Pulling runtime image...") ?? Effect.void;
+              observedDetails.push(
+                (yield* service.state).bootingDevices?.map((d) => d.detail) ?? [],
+              );
+              yield* context?.onProgress?.("Waiting for SpringBoard...") ?? Effect.void;
+              observedDetails.push(
+                (yield* service.state).bootingDevices?.map((d) => d.detail) ?? [],
+              );
+              yield* Deferred.await(bootGate);
+              iosDevice = { ...iosDevice, booted: true };
+              return iosDevice.id;
+            }),
+            attach: Effect.fn("attach")(function* (_device, context) {
+              yield* context?.onProgress?.("Waiting for SpringBoard...") ?? Effect.void;
+              observedDetails.push(
+                (yield* service.state).bootingDevices?.map((d) => d.detail) ?? [],
+              );
+              yield* Deferred.await(attachGate);
+            }),
+            shutdown: () => Effect.void,
+            screenshot: () => Effect.succeed(minimalPng),
+          },
+          run: () => Effect.succeed({ stdout: "", stderr: "", code: 0 }),
+        };
+
+        const host: DeviceHost.DeviceHost["Service"] = {
+          id: LOCAL_DEVICE_HOST_ID,
+          label: "Linux box",
+          summary: Effect.succeed({
+            id: LOCAL_DEVICE_HOST_ID,
+            kind: "local" as const,
+            label: "Linux box",
+            platforms: [{ platform: "ios" as const, available: true, runtime: "xsim" as const }],
+            hubInstalled: true,
+            agentDeviceInstalled: true,
+          }),
+          platformAvailability: (platform) => Effect.succeed({ platform, available: true }),
+          ensureReady: () => Effect.succeed(ready),
+          ensureAgentReady: () => Effect.succeed({ ...ready, agentDevice: null }),
+          current: Effect.succeed(ready),
+          stopAgent: Effect.void,
+          stop: Effect.void,
+        };
+        const service = yield* DeviceService.makeWithHosts(new Map([[host.id, host]]));
+
+        const openFiber1 = yield* Effect.forkChild(
+          service.open({
+            threadId: ThreadId.make("thread-boot"),
+            deviceId: "XSIM-PHASE-1",
+            platform: "ios",
+          }),
+        );
+        yield* Deferred.succeed(bootGate, undefined);
+        const session1 = yield* Fiber.join(openFiber1);
+        expect(session1.deviceId).toBe("XSIM-PHASE-1");
+        expect(observedDetails.slice(0, 2)).toEqual([
+          ["Pulling runtime image..."],
+          ["Waiting for SpringBoard..."],
+        ]);
+        expect((yield* service.state).bootingDevices).toEqual([]);
+
+        const openFiber2 = yield* Effect.forkChild(
+          service.open({
+            threadId: ThreadId.make("thread-attach"),
+            deviceId: "XSIM-PHASE-1",
+            platform: "ios",
+          }),
+        );
+        yield* Deferred.succeed(attachGate, undefined);
+        yield* Fiber.join(openFiber2);
+        expect(observedDetails[2]).toEqual(["Waiting for SpringBoard..."]);
+        expect((yield* service.state).bootingDevices).toEqual([]);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: false }),
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
 });

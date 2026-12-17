@@ -2633,6 +2633,17 @@
   "9d272cd97e977ff6": [["host"], "이(가) 연결 상태 확인에 응답하지 않았습니다."],
   "be5dcef1ec279e2a": ["스크린샷 캡처에 실패했습니다(", ["status"], "). 다시 시도하세요."],
   "8bf1ca24166bd111": ["기기 임대 종료: ", ["reason"]],
+  "a934d7356429962d": [
+    "Could not connect to the simulator video service (",
+    ["detail"],
+    "). Retry to reconnect."
+  ],
+  "28df686812fea85a": "The simulator video service did not start in time. Retry to reconnect.",
+  "7016250642c7efef": [
+    "Could not receive video from the device (",
+    ["detail"],
+    "). Retry to reconnect."
+  ],
   "6c373bba6ca49e44": "기기에서 영상을 받지 못했습니다. 다시 연결하여 시도하세요.",
   "e52ff92016010426": "기기 스트림을 받을 수 없습니다. 다시 연결하여 시도하세요.",
   "e742d2efbebae9a4": "기기 스트림을 표시할 수 없습니다. 다시 연결하여 시도하세요.",
@@ -2642,10 +2653,13 @@
   "9689a1f05388dacc": "이 브라우저는 이 기기의 WebRTC 스트림을 재생할 수 없습니다.",
   "fb333d76045b519b": "이 기기를 더 이상 사용할 수 없습니다. 계속하려면 다시 여세요.",
   "a39d28427152ff07": "이 Device Hub는 고정 Duo 디스플레이 피드를 제공하지 않습니다.",
+  "df227ceece146567": "The simulator stream failed to start. Retry to reconnect.",
   "f87190afbed03e8a": "기기 스트림에서 영상 수신이 중단되었습니다. 다시 연결하는 중…",
   "734a300760368b8c": ["이 브라우저는 이 기기의 ", ["codec"], " 스트림을 디코딩할 수 없습니다."],
   "385b362d0b1d06ed": ["이 브라우저는 Duo 패널의 ", ["codec"], " 스트림을 디코딩할 수 없습니다."],
+  "a8e4c797ebe02976": "Waiting for simulator display…",
   "657347e47cac502f": "비디오 디코더가 뒤처졌습니다. 다시 연결하는 중…",
+  "39aefd861b8440bf": "Simulator video stream ended before sending a frame. Reconnecting…",
   "3701c1824a7a9640": "기기 스트림이 멈췄습니다. 다시 연결하는 중…",
   "8c5e9c0debffcc50": "기기 스트림 연결에 실패했습니다. 다시 연결하는 중…",
   "b0dca0cc483e966f": "기기 스트림에서 아직 네트워크 후보를 찾지 못했습니다. 다시 시도하는 중…",
@@ -11666,6 +11680,19 @@
   "963270ea5674af4c": [["host"], "에서 기기 검색 다시 시도"],
   "8099dab8fe6291af": [["host"], " 세부 정보"],
   "af4a669aaea79520": [["host"], "의 기기 경고 닫기"],
+  "72704e839d4af654": [
+    "Starting ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ":",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "2ee553cf1dcf3374": [
     {
       "i": 1,

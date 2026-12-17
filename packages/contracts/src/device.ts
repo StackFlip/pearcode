@@ -277,7 +277,13 @@ const deviceServiceStateFields = {
   devices: Schema.Array(DeviceSummary),
   sessions: Schema.Array(DeviceSession),
   bootingDevices: Schema.optional(
-    Schema.Array(Schema.Struct({ ...DeviceSummary.fields, threadId: ThreadId })),
+    Schema.Array(
+      Schema.Struct({
+        ...DeviceSummary.fields,
+        threadId: ThreadId,
+        detail: Schema.optional(Schema.String),
+      }),
+    ),
   ),
   onboardingCompleted: Schema.Boolean,
   agentAccessEnabled: Schema.Boolean,

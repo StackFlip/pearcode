@@ -878,4 +878,204 @@ describe("AVCC queue pressure, keyframe recovery, and ticket rotation", () => {
     ]);
     client.stop();
   });
+
+  it("uses progressive early-boot serve.sock backoff (150ms/300ms/500ms) and recovers cleanly to streaming", async () => {
+    vi.useFakeTimers();
+    class Socket {
+      static OPEN = 1;
+      readyState = 1;
+      binaryType = "";
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: ArrayBuffer | string }) => void) | null = null;
+      onclose: ((event: { code: number; reason: string }) => void) | null = null;
+      send = vi.fn();
+      close = vi.fn();
+    }
+    vi.stubGlobal("WebSocket", Socket);
+    class Decoder {
+      static isConfigSupported = vi.fn(async () => ({ supported: true }));
+      state = "unconfigured";
+      decodeQueueSize = 0;
+      configure() {
+        this.state = "configured";
+      }
+      reset() {
+        this.state = "unconfigured";
+      }
+      close() {
+        this.state = "closed";
+      }
+      decode = vi.fn();
+    }
+    vi.stubGlobal("VideoDecoder", Decoder);
+    vi.stubGlobal("EncodedVideoChunk", vi.fn());
+
+    let avccAttempts = 0;
+    const controllers: Array<ReadableStreamDefaultController<Uint8Array>> = [];
+    const fetch = vi.fn((url: string) => {
+      if (!url.includes("stream.avcc")) return Promise.resolve(new Response("prime"));
+      avccAttempts += 1;
+      if (avccAttempts <= 3) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ ok: false, error: "No serve.sock found for test-device" }),
+            {
+              status: 503,
+              headers: { "content-type": "application/json" },
+            },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              controllers.push(c);
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+    });
+    vi.stubGlobal("fetch", fetch);
+
+    const events = {
+      onStatus: vi.fn(),
+      onScreen: vi.fn(),
+      onUnauthorized: vi.fn(),
+      onMjpegFallback: vi.fn(),
+      onCanvasVideo: vi.fn(),
+      onInputConnected: vi.fn(),
+    };
+    const client = createDeviceStreamClient(
+      {
+        platform: "ios",
+        deviceId: "test-device",
+        access: {
+          httpBase: "https://test/api/device-hub",
+          wsBase: "wss://test/api/device-hub",
+          credentials: false,
+          query: {},
+        },
+      },
+      { getContext: () => null } as unknown as HTMLCanvasElement,
+      events,
+    );
+
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(avccAttempts).toBe(1);
+    expect(events.onStatus).toHaveBeenLastCalledWith(
+      "connecting",
+      "Waiting for simulator display…",
+    );
+
+    // Attempt 2 fires at 150ms (faster than flat 1000ms backoff)
+    await vi.advanceTimersByTimeAsync(149);
+    expect(avccAttempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(avccAttempts).toBe(2);
+
+    // Attempt 3 fires after 300ms
+    await vi.advanceTimersByTimeAsync(300);
+    expect(avccAttempts).toBe(3);
+
+    // Attempt 4 fires after 500ms and succeeds
+    await vi.advanceTimersByTimeAsync(500);
+    expect(avccAttempts).toBe(4);
+    expect(controllers).toHaveLength(1);
+    client.stop();
+  });
+
+  it("surfaces persistent 503 serve.sock unavailability cleanly after 8s and fails immediately on terminal errors", async () => {
+    vi.useFakeTimers();
+    class Socket {
+      static OPEN = 1;
+      readyState = 1;
+      binaryType = "";
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: ArrayBuffer | string }) => void) | null = null;
+      onclose: ((event: { code: number; reason: string }) => void) | null = null;
+      send = vi.fn();
+      close = vi.fn();
+    }
+    vi.stubGlobal("WebSocket", Socket);
+    vi.stubGlobal(
+      "VideoDecoder",
+      class {
+        static isConfigSupported = vi.fn(async () => ({ supported: true }));
+        state = "unconfigured";
+        decodeQueueSize = 0;
+        configure() {}
+        close() {}
+      },
+    );
+    vi.stubGlobal("EncodedVideoChunk", vi.fn());
+
+    let terminalMode = false;
+    const fetch = vi.fn((url: string) => {
+      if (!url.includes("stream.avcc")) return Promise.resolve(new Response("prime"));
+      if (terminalMode) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: false,
+              terminal: true,
+              error: "xsim-serve crashed: Vulkan init failed",
+            }),
+            { status: 503, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ ok: false, error: "No serve.sock found for SIM-ERR" }), {
+          status: 503,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetch);
+
+    const events = {
+      onStatus: vi.fn(),
+      onScreen: vi.fn(),
+      onUnauthorized: vi.fn(),
+      onMjpegFallback: vi.fn(),
+      onCanvasVideo: vi.fn(),
+      onInputConnected: vi.fn(),
+    };
+    const client = createDeviceStreamClient(
+      {
+        platform: "ios",
+        deviceId: "SIM-ERR",
+        access: {
+          httpBase: "https://test/api/device-hub",
+          wsBase: "wss://test/api/device-hub",
+          credentials: false,
+          query: {},
+        },
+      },
+      { getContext: () => null } as unknown as HTMLCanvasElement,
+      events,
+    );
+
+    client.start();
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(events.onStatus).toHaveBeenLastCalledWith(
+      "error",
+      "Could not connect to the simulator video service (No serve.sock found for SIM-ERR). Retry to reconnect.",
+    );
+
+    // Terminal failure stops immediately on first response without waiting for timeout.
+    terminalMode = true;
+    events.onStatus.mockClear();
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events.onStatus).toHaveBeenLastCalledWith(
+      "error",
+      "xsim-serve crashed: Vulkan init failed",
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    client.stop();
+  });
 });

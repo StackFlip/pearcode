@@ -1122,6 +1122,132 @@ describe("AgentDevice directory permissions and diagnostics", () => {
           XSIM_APPLE_STORE: NodePath.join(baseDir, ".local", "share", "xtoolbox", "apple"),
         });
 
+        // Streaming stderr chunks emit live boot phases in monotonic order for boot and attach,
+        // and terminal boot failures surface through the serve-sim bridge.
+        const encoder = new TextEncoder();
+        const phases: Array<string> = [];
+        let bootExitCode = 0;
+        let bootStderrChunks = [
+          "Pulling xsim runtime image ghcr.io/org/xsim:latest via podman...\n",
+          "[boot 2/5] Starting host display, audio, and power daemons...\n",
+          "[boot 4/5] Waiting for guest launchd_sim and first SpringBoard frame...\n",
+          // Regression in rank (e.g. delayed host daemon log) must not overwrite SpringBoard phase:
+          "[boot 2/5] Starting host display...\n",
+        ];
+
+        const streamHost = yield* LocalDeviceHost.make().pipe(
+          Effect.provide(
+            Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer),
+          ),
+          Effect.provideService(HostProcess.Environment, {
+            HOME: baseDir,
+            PATH: NodePath.dirname(process.execPath),
+            XTOOLBOX_BIN: xtbBin,
+          }),
+          Effect.provideService(HostProcess.HomeDirectory, baseDir),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() => Effect.die(new Error("unexpected hub spawn"))),
+          ),
+          Effect.provideService(ProcessRunner.ProcessRunner, {
+            run: (input) => {
+              if (input.command === xtbBin && input.args[0] === "which") {
+                return Effect.succeed(processOutput(0, `${managedXsim}\n`));
+              }
+              if (
+                input.command === xtbBin &&
+                input.args[0] === "simctl" &&
+                input.args[1] === "boot"
+              ) {
+                for (const line of bootStderrChunks) {
+                  input.onStderrChunk?.(encoder.encode(line));
+                }
+                return Effect.succeed(processOutput(bootExitCode, "", bootStderrChunks.join("")));
+              }
+              return Effect.succeed(processOutput(0));
+            },
+          }),
+          noopHttpLayer,
+        );
+
+        const streamReady = yield* streamHost.ensureReady(() => Effect.void);
+        const unbootedSim = {
+          id: DeviceId.make("XSIM-PROGRESS-001"),
+          platform: "ios" as const,
+          name: "iPhone 17e",
+          version: "iOS 26.5",
+          booted: false,
+          physical: false,
+        };
+        yield* streamReady.devices.boot(unbootedSim, {
+          onProgress: (detail) =>
+            Effect.sync(() => {
+              phases.push(detail);
+            }),
+        });
+        expect(phases).toEqual([
+          "Starting simulator...",
+          "Pulling runtime image...",
+          "Starting simulator...",
+          "Waiting for SpringBoard...",
+        ]);
+
+        // Attach on a device without serve.sock streams phases too.
+        const attachPhases: Array<string> = [];
+        bootStderrChunks = ["  [guest] SpringBoard UI jobs dispatched\n"];
+        yield* streamReady.devices.attach(
+          { ...unbootedSim, id: DeviceId.make("XSIM-ATTACH-001"), booted: true },
+          {
+            onProgress: (detail) =>
+              Effect.sync(() => {
+                attachPhases.push(detail);
+              }),
+          },
+        );
+        expect(attachPhases).toEqual(["Starting simulator...", "Waiting for SpringBoard..."]);
+
+        // Terminal boot failure is surfaced immediately with terminal:true via bridge stream.avcc.
+        bootExitCode = 1;
+        bootStderrChunks = ["container runtime daemon died"];
+        const bootErr = yield* streamReady.devices
+          .boot({ ...unbootedSim, id: DeviceId.make("XSIM-FAIL-001") })
+          .pipe(Effect.flip);
+        expect(bootErr._tag).toBe("DeviceBootError");
+        const failRes = yield* Effect.promise(
+          () =>
+            new Promise<{ status: number; body: string }>((resolve, reject) => {
+              const req = NodeHttp.request(
+                `${streamReady.hub.origin}/vendor/serve-sim/helper/XSIM-FAIL-001/stream.avcc`,
+                { headers: { authorization: `Bearer ${streamReady.hub.token ?? ""}` } },
+                (res) => {
+                  const chunks: Array<Buffer> = [];
+                  res.on("data", (c: Buffer) => chunks.push(c));
+                  res.on("end", () =>
+                    resolve({
+                      status: res.statusCode ?? 0,
+                      body: Buffer.concat(chunks).toString("utf8"),
+                    }),
+                  );
+                },
+              );
+              req.on("error", reject);
+              req.end();
+            }),
+        );
+        expect(failRes.status).toBe(503);
+        const failJson = JSON.parse(failRes.body) as {
+          ok: boolean;
+          terminal?: boolean;
+          error: string;
+        };
+        expect(failJson).toEqual({
+          ok: false,
+          terminal: true,
+          error: "container runtime daemon died",
+        });
+
+        yield* streamHost.stop;
         yield* dualHost.stop;
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
