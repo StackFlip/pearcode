@@ -827,4 +827,35 @@ describe("DesktopUpdates under a managed policy", () => {
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
+
+  it.effect(
+    "keeps -pear.N releases on latest track with allowPrerelease false and accepts -pear upgrades",
+    () => {
+      const harness = makeHarness({ appVersion: "0.1.17-pear.1" });
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+
+          assert.equal(harness.channel(), "latest");
+          assert.equal(harness.allowPrerelease(), false);
+          assert.equal((yield* updates.getState).channel, "latest");
+
+          harness.emit("update-available", {
+            version: "0.1.17-pear.2",
+            releaseNotes: "- fix: pear auto-update",
+          });
+          yield* flushCallbacks;
+
+          const offered = yield* updates.getState;
+          assert.equal(offered.status, "available");
+          assert.equal(offered.availableVersion, "0.1.17-pear.2");
+          assert.deepEqual(offered.releaseNotes, [
+            { version: "0.1.17-pear.2", items: ["fix: pear auto-update"], totalItems: 1 },
+          ]);
+        }),
+      ).pipe(Effect.provide(harness.layer));
+    },
+  );
 });

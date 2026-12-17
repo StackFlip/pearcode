@@ -72,6 +72,15 @@ it.layer(ScriptTestLayer)("update-release-package-versions", (it) => {
         Array.from(versions.entries()),
         releasePackageFiles.map((relativePath) => [relativePath, "1.2.3"]),
       );
+
+      const pearResult = yield* updateReleasePackageVersions("0.1.17-pear.1", {
+        rootDir: baseDir,
+      });
+      assert.deepStrictEqual(pearResult, { changed: true });
+      assert.deepStrictEqual(
+        Array.from((yield* readReleaseVersions(baseDir)).entries()),
+        releasePackageFiles.map((relativePath) => [relativePath, "0.1.17-pear.1"]),
+      );
     }),
   );
 });

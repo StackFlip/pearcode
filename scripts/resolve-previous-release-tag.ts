@@ -154,6 +154,12 @@ const parseStableTag = (tag: string): StableVersion | undefined => {
   if (prereleaseIdentifiers[0] === "nightly" || prereleaseIdentifiers[0] === "preview") {
     return undefined;
   }
+  if (
+    prereleaseIdentifiers[0] === "pear" &&
+    !(prereleaseIdentifiers.length === 2 && /^[1-9]\d*$/.test(prereleaseIdentifiers[1] ?? ""))
+  ) {
+    return undefined;
+  }
 
   return {
     major: Number(major),

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { normalizeDesktopUpdateReleaseNotes } from "./releaseNotes.ts";
+import {
+  normalizeDesktopUpdateReleaseNotes,
+  releaseNotesOfOfferedVersion,
+} from "./releaseNotes.ts";
 
 describe("normalizeDesktopUpdateReleaseNotes", () => {
   it("shows the newest changes and counts all real changes", () => {
@@ -90,5 +93,30 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
         totalItems: 10,
       },
     ]);
+  });
+
+  it("keeps -pear.N release notes on the latest track", () => {
+    const notes = releaseNotesOfOfferedVersion({
+      version: "0.1.17-pear.1",
+      releaseNotes: "- fix: Linux xsim discovery",
+      releaseName: "Pear Code v0.1.17-pear.1",
+    });
+    const result = normalizeDesktopUpdateReleaseNotes(
+      notes,
+      "0.1.17-pear.1",
+      "latest",
+      "2026-12-17T12:00:00.000Z",
+    );
+    expect(result).toEqual({
+      releaseNotes: [
+        {
+          version: "0.1.17-pear.1",
+          releasedAt: "2026-12-17T12:00:00.000Z",
+          items: ["fix: Linux xsim discovery"],
+          totalItems: 1,
+        },
+      ],
+      omittedReleaseCount: 0,
+    });
   });
 });

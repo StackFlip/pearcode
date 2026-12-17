@@ -260,4 +260,33 @@ it.layer(NodeServices.layer)("Discord release CLI and workflow", (it) => {
       assert.ok(!workflow.includes("Announce prerelease on Discord"));
     }),
   );
+
+  it.effect("triggers Release workflow for -pear.N tags while keeping prerelease: false", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workflow = yield* fs.readFileString(
+        yield* path.fromFileUrl(new URL("../.github/workflows/release.yml", import.meta.url)),
+      );
+      assert.ok(workflow.includes('"v*.*.*"'));
+      assert.ok(workflow.includes('"!v*-*"'));
+      assert.ok(workflow.includes('"v*.*.*-pear.*"'));
+      assert.ok(workflow.includes("prerelease: false"));
+
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const validateVersion = (version: string) =>
+        spawner.exitCode(
+          ChildProcess.make("bash", [
+            "-c",
+            `version="$1"; [[ "$version" =~ ^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-pear\\.[1-9][0-9]*)?$ ]]`,
+            "bash",
+            version,
+          ]),
+        );
+      assert.equal(yield* validateVersion("0.1.17-pear.1"), 0);
+      assert.equal(yield* validateVersion("0.1.17"), 0);
+      assert.notEqual(yield* validateVersion("0.1.17-pear.0"), 0);
+      assert.notEqual(yield* validateVersion("0.1.17-nightly.20261217.1"), 0);
+    }),
+  );
 });
