@@ -67,6 +67,9 @@ afterEach(async () => {
   await NodeFSP.rm(directory, { recursive: true, force: true });
 });
 it("installs offline at a stable executable path and probes only capabilities", async () => {
+  expect(hyprlandCaptureExecutable(paths)).toBe(
+    NodePath.join(paths.dataHome, "pearcode", "hyprland-capture", "pearcode-hyprland-snap-shot"),
+  );
   await setup.perform("install-hyprland-helper");
   expect((await NodeFSP.stat(hyprlandCaptureExecutable(paths))).mode & 0o777).toBe(0o755);
   expect(await setup.state()).toMatchObject({ status: "ready", feedbackAvailable: true });
@@ -76,7 +79,13 @@ it("installs offline at a stable executable path and probes only capabilities", 
 });
 it("updates explicitly and removes only its helper", async () => {
   await setup.perform("install-hyprland-helper");
-  const unrelated = NodePath.join(paths.dataHome, "keep.txt");
+  const unrelated = NodePath.join(
+    paths.dataHome,
+    "t3code",
+    "hyprland-capture",
+    "t3-hyprland-snap-shot",
+  );
+  await NodeFSP.mkdir(NodePath.dirname(unrelated), { recursive: true });
   await NodeFSP.writeFile(unrelated, "keep");
   await NodeFSP.writeFile(paths.bundle, "update");
   expect((await setup.state()).status).toBe("update-required");

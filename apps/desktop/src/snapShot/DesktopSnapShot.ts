@@ -58,7 +58,7 @@ import {
 } from "./linuxCaptureSession.ts";
 import {
   HyprlandCaptureSetup,
-  HYPRLAND_CAPTURE_EXECUTABLE,
+  HYPRLAND_CAPTURE_BUNDLE,
   isHyprlandCaptureSession,
   hyprlandCaptureShortcut,
   type HyprlandCapturePaths,
@@ -811,11 +811,11 @@ export const make = Effect.gen(function* () {
     captureMode(environment.platform) === "portal" && isGnomeCaptureSession(process.env);
   const hyprlandCapturePaths = {
     bundle: environment.isPackaged
-      ? path.join(environment.resourcesPath, "hyprland-capture", HYPRLAND_CAPTURE_EXECUTABLE)
+      ? path.join(environment.resourcesPath, "hyprland-capture", HYPRLAND_CAPTURE_BUNDLE)
       : path.join(
           environment.appRoot,
           "native/hyprland-snap-shot/target/release",
-          HYPRLAND_CAPTURE_EXECUTABLE,
+          HYPRLAND_CAPTURE_BUNDLE,
         ),
     dataHome: path.dirname(environment.linuxApplicationsDir),
   };
