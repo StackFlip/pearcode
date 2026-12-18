@@ -37,8 +37,15 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
     readonly isDevelopment: boolean;
     readonly platform: NodeJS.Platform;
   }) {
-    const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    // Chromium profiles and the single-instance lock must stay separate from upstream.
+    if (input.platform !== "win32") {
+      return path.join(
+        input.appDataDirectory,
+        input.isDevelopment ? "pearcode-dev" : "pearcode-v2",
+      );
+    }
+    const fs = yield* FileSystem.FileSystem;
     const names = input.isDevelopment
       ? { current: "t3code-dev", legacy: "T3 Code (Dev)" }
       : { current: "t3code-v2", legacy: "T3 Code (Alpha)" };
@@ -55,8 +62,6 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
     if (input.isDevelopment) {
       return (yield* inspect(legacyPath)) ? legacyPath : destinationPath;
     }
-    // Chromium databases require their own profile for each running version.
-    if (input.platform !== "win32") return destinationPath;
     const destinationState = path.join(destinationPath, "Local State");
     if (yield* inspect(destinationState)) return destinationPath;
     const legacyState = path.join(legacyPath, "Local State");

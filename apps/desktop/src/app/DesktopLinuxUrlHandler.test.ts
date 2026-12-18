@@ -24,7 +24,7 @@ interface RecordedRegistration {
 }
 
 const ICON_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-const HANDLER_PATH = "/home/alice/.local/share/com.t3tools.T3Code/open-url";
+const HANDLER_PATH = "/home/alice/.local/share/com.stackflip.PearCode/open-url";
 const CURRENT_HANDLER = DesktopLinuxUrlHandler.renderAppImageUrlHandler({
   appImagePath: "/home/alice/Applications/T3-Code.AppImage",
   executablePath: process.execPath,
@@ -37,7 +37,7 @@ const makeEnvironment = (path: Path.Path, overrides: Record<string, unknown> = {
     isPackaged: true,
     isDevelopment: false,
     displayName: "T3 Code (Alpha)",
-    linuxDesktopEntryName: "com.t3tools.T3Code.desktop",
+    linuxDesktopEntryName: "com.stackflip.PearCode.desktop",
     linuxApplicationsDir: "/home/alice/.local/share/applications",
     desktopLauncherPath: Option.none(),
     appImagePath: Option.some("/home/alice/Applications/T3-Code.AppImage"),
@@ -45,7 +45,7 @@ const makeEnvironment = (path: Path.Path, overrides: Record<string, unknown> = {
     ...overrides,
   } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]);
 
-const mockProcess = (exitCode: number, stalled = false) =>
+const mockProcess = (exitCode: number, stalled = false, output = "") =>
   ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: stalled ? Effect.never : Effect.succeed(ChildProcessSpawner.ExitCode(exitCode)),
@@ -56,7 +56,7 @@ const mockProcess = (exitCode: number, stalled = false) =>
     kill: () => Effect.void,
     unref: Effect.succeed(Effect.void),
     stdin: Sink.drain,
-    stdout: Stream.empty,
+    stdout: Stream.make(new TextEncoder().encode(output)),
     stderr: Stream.empty,
     all: Stream.empty,
     getInputFd: () => Sink.drain,
@@ -72,6 +72,7 @@ const layerHandler = (
     readonly updateDesktopDatabaseStalled?: boolean;
     readonly updateDesktopDatabaseStarted?: Deferred.Deferred<void>;
     readonly xdgMimeExitCode?: number;
+    readonly currentHandler?: string;
     readonly writeError?: PlatformError.PlatformError;
     readonly existingEntry?: string;
     readonly existingHandler?: string;
@@ -166,6 +167,7 @@ const layerHandler = (
               exitCode,
               childProcess.command === "update-desktop-database" &&
                 input.updateDesktopDatabaseStalled === true,
+              childProcess.args[0] === "query" ? input.currentHandler : undefined,
             );
             return childProcess.command === "update-desktop-database" &&
               input.updateDesktopDatabaseStarted
@@ -231,7 +233,7 @@ describe("DesktopLinuxUrlHandler", () => {
         assert.equal(recorded.files.length, 1);
         assert.equal(
           recorded.files[0]?.path,
-          "/home/alice/.local/share/applications/com.t3tools.T3Code.desktop",
+          "/home/alice/.local/share/applications/com.stackflip.PearCode.desktop",
         );
         assert.include(recorded.files[0]?.content, `Exec=${HANDLER_PATH} %U`);
         assert.include(recorded.files[0]?.content, "MimeType=x-scheme-handler/t3code;");
@@ -242,7 +244,11 @@ describe("DesktopLinuxUrlHandler", () => {
           },
           {
             command: "xdg-mime",
-            args: ["default", "com.t3tools.T3Code.desktop", "x-scheme-handler/t3code"],
+            args: ["query", "default", "x-scheme-handler/t3code"],
+          },
+          {
+            command: "xdg-mime",
+            args: ["default", "com.stackflip.PearCode.desktop", "x-scheme-handler/t3code"],
           },
         ]);
       });
@@ -273,7 +279,7 @@ describe("DesktopLinuxUrlHandler", () => {
           displayName: "T3 Code (Alpha)",
           execTarget: process.execPath,
           scheme: "t3code",
-          iconPath: "/home/alice/.local/share/icons/com.t3tools.T3Code.desktop.png",
+          iconPath: "/home/alice/.local/share/icons/com.stackflip.PearCode.desktop.png",
         }),
       );
     });
@@ -293,13 +299,19 @@ describe("DesktopLinuxUrlHandler", () => {
           module: "FileSystem",
           method: "writeFileString",
           description: "read-only filesystem",
-          pathOrDescriptor: "/home/alice/.local/share/applications/com.t3tools.T3Code.desktop",
+          pathOrDescriptor: "/home/alice/.local/share/applications/com.stackflip.PearCode.desktop",
         }),
       });
 
       assert.deepEqual(
         desktopDatabaseFailed.commands.map(({ command }) => command),
-        ["update-desktop-database", "xdg-mime"],
+        ["update-desktop-database", "xdg-mime", "xdg-mime"],
+      );
+      const existing = emptyRecording();
+      yield* runRegister(existing, { currentHandler: "t3code.desktop\n" });
+      assert.deepEqual(
+        existing.commands.map(({ args }) => args[0]),
+        ["/home/alice/.local/share/applications", "query"],
       );
       assert.equal(xdgMimeFailed.files.length, 1);
       assert.deepEqual(writeFailed.commands, []);

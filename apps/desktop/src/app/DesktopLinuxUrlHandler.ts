@@ -127,7 +127,7 @@ export function renderAppImageUrlHandler(input: {
 }): string {
   return [
     "#!/bin/sh",
-    "# Written by T3 Code: opens links in the AppImage without mounting it again.",
+    "# Written by Pear Code: opens links in the AppImage without mounting it again.",
     `app=${shellWord(input.appImagePath)}`,
     `exe=${shellWord(input.executablePath)}`,
     `pid=${input.pid}`,
@@ -352,9 +352,21 @@ export const make = Effect.gen(function* () {
 
   const setDefaultHandler = Effect.scoped(
     Effect.gen(function* () {
+      // Pairing and auth links share the upstream scheme. Respect the user's existing handler.
+      const mimeType = `x-scheme-handler/${scheme}`;
+      const current = yield* spawner
+        .string(
+          ChildProcess.make("xdg-mime", ["query", "default", mimeType], {
+            stdin: "ignore",
+            stderr: "ignore",
+            forceKillAfter: "1 second",
+          }),
+        )
+        .pipe(Effect.timeout("5 seconds"));
+      if (current.trim()) return;
       const command = ChildProcess.make(
         "xdg-mime",
-        ["default", environment.linuxDesktopEntryName, `x-scheme-handler/${scheme}`],
+        ["default", environment.linuxDesktopEntryName, mimeType],
         {
           stdin: "ignore",
           stdout: "ignore",
