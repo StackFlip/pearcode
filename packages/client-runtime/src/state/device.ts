@@ -93,6 +93,10 @@ export function createDeviceEnvironmentAtoms<R, E>(
       scheduler,
       concurrency,
     }),
+    listIosSimulatorOptions: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:device:list-ios-simulator-options",
+      tag: WS_METHODS.deviceListIosSimulatorOptions,
+    }),
     createIosSimulator: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:device:create-ios-simulator",
       tag: WS_METHODS.deviceCreateIosSimulator,

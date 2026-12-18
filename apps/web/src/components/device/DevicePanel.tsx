@@ -40,7 +40,6 @@ import {
   DeviceSetup,
   deviceHubReadiness,
   incompleteListings,
-  iosSimulatorCreationTarget,
   isAndroidDiscoveryUncertain,
 } from "./DeviceSetup";
 import { DeviceWorkspace } from "./DeviceWorkspace";
@@ -488,7 +487,7 @@ export function DevicePanel(props: {
                     ))}
                   </div>
                 ) : null}
-                {hostReady && iosSimulatorCreationTarget(state) ? (
+                {hostReady ? (
                   <CreateIosSimulatorAction
                     environmentId={environmentId}
                     state={state}

@@ -377,8 +377,36 @@ export const DeviceShutdownInput = Schema.Struct({
 });
 export type DeviceShutdownInput = typeof DeviceShutdownInput.Type;
 
-export const DeviceCreateIosSimulatorInput = Schema.Struct({
+export const DeviceListIosSimulatorOptionsInput = Schema.Struct({
   hostId: Schema.optional(DeviceHostId),
+});
+export type DeviceListIosSimulatorOptionsInput = typeof DeviceListIosSimulatorOptionsInput.Type;
+
+const IosSimulatorOption = {
+  identifier: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+};
+
+export const DeviceIosSimulatorOptions = Schema.Struct({
+  hostId: DeviceHostId,
+  runtime: Schema.Literals(["xcode", "xsim"]),
+  /** Newest runtime first, with the default iPhone first for each runtime. */
+  runtimes: Schema.Array(
+    Schema.Struct({
+      ...IosSimulatorOption,
+      deviceTypes: Schema.Array(Schema.Struct(IosSimulatorOption)),
+    }),
+  ),
+});
+export type DeviceIosSimulatorOptions = typeof DeviceIosSimulatorOptions.Type;
+
+export const DeviceCreateIosSimulatorInput = Schema.Struct({
+  ...DeviceListIosSimulatorOptionsInput.fields,
+  deviceTypeIdentifier: Schema.optional(TrimmedNonEmptyString),
+  runtimeIdentifier: Schema.optional(TrimmedNonEmptyString),
+  name: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(128), Schema.isPattern(/^(?!-)[^\0\r\n]+$/)),
+  ),
 });
 export type DeviceCreateIosSimulatorInput = typeof DeviceCreateIosSimulatorInput.Type;
 

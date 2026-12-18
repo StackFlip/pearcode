@@ -282,6 +282,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.deviceShutdown]: "device",
   [WS_METHODS.deviceDetail]: "device",
   [WS_METHODS.deviceAction]: "device",
+  [WS_METHODS.deviceListIosSimulatorOptions]: "device",
   [WS_METHODS.deviceCreateIosSimulator]: "device",
   [WS_METHODS.subscribeDeviceState]: "device",
   [WS_METHODS.subscribeServerConfig]: "server",

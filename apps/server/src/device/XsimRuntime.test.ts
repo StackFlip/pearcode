@@ -35,7 +35,7 @@ import {
   resolveXsimRunnerWithStatus,
   resolveXsimServeSocket,
   resolveXsimStateDir,
-  selectDefaultIosRuntimeAndPhone,
+  iosSimulatorRuntimes,
   simctlInvocation,
   XSIM_HARDWARE_BUTTON,
   XSIM_XSF0_CODEC_H264,
@@ -449,33 +449,44 @@ describe("XsimRuntime", () => {
           ],
         }),
       );
+      const profiles = [
+        "17",
+        "17 Pro",
+        "17 Pro Max",
+        "Air",
+        "17e",
+        "16",
+        "16 Plus",
+        "16 Pro",
+        "16 Pro Max",
+        "16e",
+        "SE (3rd generation)",
+      ].map((model) => ({
+        identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-" + model.replaceAll(" ", "-"),
+        name: "iPhone " + model,
+      }));
       const deviceTypes = yield* parseSimctlDeviceTypesJson(
-        JSON.stringify({
-          devicetypes: [
-            {
-              identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-17e",
-              name: "iPhone 17e",
-              productFamily: "iPhone",
-            },
-          ],
-        }),
+        JSON.stringify({ devicetypes: [...profiles, { identifier: "iPad", name: "iPad" }] }),
       );
 
-      const selected = selectDefaultIosRuntimeAndPhone(runtimes, deviceTypes);
-      assert.equal(selected?.runtime.identifier, "com.apple.CoreSimulator.SimRuntime.iOS-26-5");
-      assert.equal(
-        selected?.deviceType.identifier,
-        "com.apple.CoreSimulator.SimDeviceType.iPhone-17e",
+      const options = iosSimulatorRuntimes(runtimes, deviceTypes);
+      assert.deepEqual(
+        options.map((runtime) => [runtime.name, runtime.deviceTypes.map((phone) => phone.name)]),
+        [
+          ["iOS 26.5", ["iPhone 17e"]],
+          ["iOS 18.2", ["iPhone 16", "iPhone 16 Pro", "iPhone SE (3rd generation)"]],
+        ],
       );
 
-      // Filters non-SE, picks base iPhone when available in newest runtime
-      const olderOnly = selectDefaultIosRuntimeAndPhone([runtimes[0]!], deviceTypes);
-      assert.equal(
-        olderOnly?.deviceType.identifier,
-        "com.apple.CoreSimulator.SimDeviceType.iPhone-16",
+      const fallback = iosSimulatorRuntimes(
+        [{ ...runtimes[0]!, supportedDeviceTypes: [] }],
+        deviceTypes,
       );
-
-      assert.isNull(selectDefaultIosRuntimeAndPhone([], deviceTypes));
+      assert.deepEqual(
+        fallback[0]?.deviceTypes.map((phone) => phone.identifier).sort(),
+        profiles.map((phone) => phone.identifier).sort(),
+      );
+      assert.deepEqual(iosSimulatorRuntimes([], deviceTypes), []);
       assert.equal(pickUniqueSimulatorName("iPhone 17e", ["iPhone 16"]), "iPhone 17e");
       assert.equal(
         pickUniqueSimulatorName("iPhone 17e", ["iPhone 17e", "iPhone 17e (2)"]),

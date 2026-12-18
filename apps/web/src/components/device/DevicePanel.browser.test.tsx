@@ -2,10 +2,12 @@ import {
   EnvironmentId,
   ThreadId,
   type DeviceServiceState,
+  type DeviceIosSimulatorOptions,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import type { RightPanelSurface } from "~/rightPanelStore";
 
@@ -18,6 +20,7 @@ type CommandResult =
   | {
       _tag: "Success";
       value:
+        | DeviceIosSimulatorOptions
         | { hostId: string; deviceId: string }
         | {
             status: "created";
@@ -34,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   list: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   shutdown: vi.fn<(request: unknown) => Promise<CommandResult>>(),
+  listIosSimulatorOptions: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   createIosSimulator: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   openDevice: vi.fn(),
   closeSurface: vi.fn(),
@@ -86,6 +90,7 @@ vi.mock("~/state/device", async () => {
       open: "open",
       close: "close",
       shutdown: "shutdown",
+      listIosSimulatorOptions: "listIosSimulatorOptions",
       createIosSimulator: "createIosSimulator",
     },
     deviceHostProbeAtom: Atom.family((environmentId: string) =>
@@ -96,18 +101,8 @@ vi.mock("~/state/device", async () => {
   };
 });
 vi.mock("~/state/use-atom-command", () => ({
-  useAtomCommand: (command: string) =>
-    command === "open"
-      ? mocks.open
-      : command === "close"
-        ? mocks.close
-        : command === "list"
-          ? mocks.list
-          : command === "shutdown"
-            ? mocks.shutdown
-            : command === "createIosSimulator"
-              ? mocks.createIosSimulator
-              : () => Promise.resolve({ _tag: "Success", value: {} }),
+  useAtomCommand: (command: keyof typeof mocks) =>
+    mocks[command] ?? (() => Promise.resolve({ _tag: "Success", value: {} })),
 }));
 vi.mock("~/state/query", () => ({ formatEnvironmentQueryError: () => "Device failed" }));
 vi.mock("~/rightPanelStore", () => ({
@@ -304,6 +299,60 @@ describe("DevicePanel stopping devices", () => {
       .element(screen.getByText(/xtoolbox apple download <ver> --kind simulator/))
       .toBeVisible();
     await expect.element(screen.getByText(/xtoolbox simctl runtime add <dmg>/)).toBeVisible();
+  });
+
+  it("creates another iPhone using only models compatible with the chosen runtime", async () => {
+    setup();
+    mocks.listIosSimulatorOptions.mockResolvedValueOnce({
+      _tag: "Success",
+      value: {
+        hostId: "local",
+        runtime: "xcode",
+        runtimes: [
+          {
+            identifier: "ios-26",
+            name: "iOS 26",
+            deviceTypes: [{ identifier: "17-pro", name: "iPhone 17 Pro" }],
+          },
+          {
+            identifier: "ios-18",
+            name: "iOS 18",
+            deviceTypes: [
+              { identifier: "16-pro", name: "iPhone 16 Pro" },
+              { identifier: "se", name: "iPhone SE (3rd generation)" },
+            ],
+          },
+        ],
+      },
+    });
+    mocks.createIosSimulator.mockResolvedValueOnce({
+      _tag: "Success",
+      value: {
+        status: "created",
+        hostId: "local",
+        deviceId: "new",
+        name: "QA",
+        runtimeVersion: "iOS 18",
+      },
+    });
+    await using screen = await render(devicePanel(threadA), { container });
+    await screen.getByRole("button", { name: "Simulator options" }).click();
+    await screen.getByRole("combobox", { name: "iOS runtime" }).click();
+    await page.getByRole("option", { name: "iOS 18" }).click();
+    await screen.getByRole("combobox", { name: "iPhone model" }).click();
+    expect(page.getByRole("option", { name: "iPhone 17 Pro" }).query()).toBeNull();
+    await page.getByRole("option", { name: "iPhone SE (3rd generation)" }).click();
+    await screen.getByRole("textbox", { name: "Simulator name" }).fill("QA");
+    await screen.getByRole("button", { name: "Create iPhone simulator" }).click();
+    expect(mocks.createIosSimulator).toHaveBeenCalledWith({
+      environmentId: threadA.environmentId,
+      input: {
+        hostId: "local",
+        runtimeIdentifier: "ios-18",
+        deviceTypeIdentifier: "se",
+        name: "QA",
+      },
+    });
   });
 
   it("displays live xsim boot phase progress while opening and offers Retry on terminal boot failure", async () => {

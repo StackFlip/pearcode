@@ -376,6 +376,8 @@ import {
   DeviceActionInput,
   DeviceCloseInput,
   DeviceConfigureInput,
+  DeviceListIosSimulatorOptionsInput,
+  DeviceIosSimulatorOptions,
   DeviceCreateIosSimulatorInput,
   DeviceCreateIosSimulatorResult,
   DeviceDetail,
@@ -622,6 +624,7 @@ export const WS_METHODS = {
   deviceShutdown: "device.shutdown",
   deviceDetail: "device.detail",
   deviceAction: "device.action",
+  deviceListIosSimulatorOptions: "device.listIosSimulatorOptions",
   deviceCreateIosSimulator: "device.createIosSimulator",
 
   serverProbe: "server.probe",
@@ -2302,6 +2305,12 @@ const WsDeviceActionRpc = Rpc.make(WS_METHODS.deviceAction, {
   error: Schema.Union([DeviceError, EnvironmentAuthorizationError]),
 });
 
+const WsDeviceListIosSimulatorOptionsRpc = Rpc.make(WS_METHODS.deviceListIosSimulatorOptions, {
+  payload: DeviceListIosSimulatorOptionsInput,
+  success: DeviceIosSimulatorOptions,
+  error: Schema.Union([DeviceError, EnvironmentAuthorizationError]),
+});
+
 const WsDeviceCreateIosSimulatorRpc = Rpc.make(WS_METHODS.deviceCreateIosSimulator, {
   payload: DeviceCreateIosSimulatorInput,
   success: DeviceCreateIosSimulatorResult,
@@ -2951,6 +2960,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsDeviceShutdownRpc,
   WsDeviceDetailRpc,
   WsDeviceActionRpc,
+  WsDeviceListIosSimulatorOptionsRpc,
   WsDeviceCreateIosSimulatorRpc,
   WsSubscribeDeviceStateRpc,
   WsSubscribeServerConfigRpc,

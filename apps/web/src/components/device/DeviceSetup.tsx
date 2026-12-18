@@ -3,16 +3,25 @@ import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   type DeviceHostId,
+  type DeviceIosSimulatorOptions,
   type DevicePlatform,
   type DeviceServiceState,
   type EnvironmentId,
 } from "@t3tools/contracts";
-import { Check, CircleAlert } from "lucide-react";
+import { Check, CircleAlert, SlidersHorizontal } from "lucide-react";
 import { useAtomMount } from "@effect/atom-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
 import { Button } from "~/components/ui/button";
+import { Input } from "~/components/ui/input";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "~/components/ui/select";
 import { DialogClose } from "~/components/ui/dialog";
 import { WizardHeader, WizardPanel, WizardSteps, WizardFooter } from "~/components/ui/wizard";
 import { Spinner } from "~/components/ui/spinner";
@@ -388,7 +397,6 @@ export function iosSimulatorCreationTarget(state: DeviceServiceState): {
   readonly hostId: DeviceHostId;
   readonly runtime: "xcode" | "xsim";
 } | null {
-  if (state.devices.some((device) => device.platform === "ios")) return null;
   const readyHosts = state.hosts.filter((host) => {
     if (host.kind !== "local" && host.kind !== "ssh") return false;
     const ready =
@@ -409,14 +417,59 @@ export function iosSimulatorCreationTarget(state: DeviceServiceState): {
   return null;
 }
 
-export function CreateIosSimulatorAction(props: {
+function SimulatorSelect(props: {
+  readonly label: string;
+  readonly options: ReadonlyArray<{ identifier: string; name: string }>;
+  readonly value: { identifier: string; name: string };
+  readonly disabled: boolean;
+  readonly onChange: (identifier: string) => void;
+}) {
+  return (
+    <Select
+      value={props.value.identifier}
+      disabled={props.disabled || props.options.length === 1}
+      onValueChange={(value) => {
+        if (value) props.onChange(value);
+      }}
+    >
+      <SelectTrigger size="sm" aria-label={props.label}>
+        <SelectValue>{props.value.name}</SelectValue>
+      </SelectTrigger>
+      <SelectPopup alignItemWithTrigger={false}>
+        {props.options.map((option) => (
+          <SelectItem key={option.identifier} value={option.identifier}>
+            {option.name}
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
+  );
+}
+
+type CreateIosSimulatorProps = {
   readonly environmentId: EnvironmentId;
-  readonly state: DeviceServiceState;
   readonly disabled?: boolean;
   readonly align?: "start" | "center";
   readonly size?: "sm" | "compact";
+};
+
+export function CreateIosSimulatorAction({
+  state,
+  ...props
+}: CreateIosSimulatorProps & {
+  readonly state: DeviceServiceState;
 }) {
-  const target = iosSimulatorCreationTarget(props.state);
+  const target = iosSimulatorCreationTarget(state);
+  return target ? (
+    <SimulatorCreator
+      key={JSON.stringify([props.environmentId, target.hostId])}
+      {...props}
+      hostId={target.hostId}
+    />
+  ) : null;
+}
+
+function SimulatorCreator(props: CreateIosSimulatorProps & { readonly hostId: DeviceHostId }) {
   const gt = useGT();
   const createIosSimulator = useAtomCommand(deviceEnvironment.createIosSimulator, {
     reportFailure: false,
@@ -425,31 +478,73 @@ export function CreateIosSimulatorAction(props: {
     props.environmentId,
     AuthOrchestrationOperateScope,
   );
-  const [pending, setPending] = useState(false);
+  const listOptions = useAtomCommand(deviceEnvironment.listIosSimulatorOptions, {
+    reportFailure: false,
+  });
+  const [pending, setPending] = useState<"list" | "create" | null>(null);
   const [missingRuntime, setMissingRuntime] = useState<"xcode" | "xsim" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [options, setOptions] = useState<DeviceIosSimulatorOptions | null>(null);
+  const [runtimeId, setRuntimeId] = useState<string | null>(null);
+  const [modelId, setModelId] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const runtime =
+    options?.runtimes.find((entry) => entry.identifier === runtimeId) ?? options?.runtimes[0];
+  const model =
+    runtime?.deviceTypes.find((entry) => entry.identifier === modelId) ?? runtime?.deviceTypes[0];
+  const disabled = pending !== null || props.disabled === true || createDenied;
+  const request = { environmentId: props.environmentId, input: { hostId: props.hostId } };
 
-  if (!target) return null;
-
-  const handleCreate = () => {
-    if (pending || props.disabled || createDenied) return;
-    setPending(true);
+  const toggleOptions = async () => {
+    if (disabled) return;
     setMissingRuntime(null);
     setError(null);
-    void createIosSimulator({
-      environmentId: props.environmentId,
-      input: { hostId: target.hostId },
-    })
-      .then((result) => {
-        if (result._tag === "Failure") {
-          setError(formatEnvironmentQueryError(result.cause));
-          return;
-        }
-        if (result.value.status === "missing_runtime") {
-          setMissingRuntime(result.value.runtime);
-        }
-      })
-      .finally(() => setPending(false));
+    if (options) {
+      setOptions(null);
+      return;
+    }
+    setPending("list");
+    const result = await listOptions(request);
+    setPending(null);
+    if (result._tag === "Failure") {
+      setError(formatEnvironmentQueryError(result.cause));
+    } else if (!result.value.runtimes.length) {
+      setMissingRuntime(result.value.runtime);
+    } else {
+      setRuntimeId(null);
+      setModelId(null);
+      setName("");
+      setOptions(result.value);
+    }
+  };
+
+  const handleCreate = async () => {
+    if (disabled) return;
+    setPending("create");
+    setMissingRuntime(null);
+    setError(null);
+    const result = await createIosSimulator(
+      runtime && model
+        ? {
+            environmentId: props.environmentId,
+            input: {
+              hostId: props.hostId,
+              runtimeIdentifier: runtime.identifier,
+              deviceTypeIdentifier: model.identifier,
+              ...(name.trim() ? { name: name.trim() } : {}),
+            },
+          }
+        : request,
+    );
+    setPending(null);
+    if (result._tag === "Failure") {
+      setError(formatEnvironmentQueryError(result.cause));
+      return;
+    }
+    setOptions(null);
+    if (result.value.status === "missing_runtime") {
+      setMissingRuntime(result.value.runtime);
+    }
   };
 
   const centered = props.align === "center";
@@ -460,15 +555,55 @@ export function CreateIosSimulatorAction(props: {
         centered ? "items-center text-center" : "items-start text-left",
       )}
     >
-      <Button
-        size={props.size ?? "sm"}
-        variant="outline"
-        disabled={pending || props.disabled || createDenied}
-        onClick={handleCreate}
-      >
-        {pending ? <Spinner size="xs" /> : null}
-        {pending ? gt`Creating iPhone simulator…` : gt`Create iPhone simulator`}
-      </Button>
+      {options && runtime && model ? (
+        <div className="grid w-60 max-w-full gap-2">
+          <SimulatorSelect
+            label={gt`iOS runtime`}
+            options={options.runtimes}
+            value={runtime}
+            disabled={disabled}
+            onChange={setRuntimeId}
+          />
+          <SimulatorSelect
+            label={gt`iPhone model`}
+            options={runtime.deviceTypes}
+            value={model}
+            disabled={disabled}
+            onChange={setModelId}
+          />
+          <Input
+            size="sm"
+            aria-label={gt`Simulator name`}
+            placeholder={gt`Simulator name`}
+            disabled={disabled}
+            maxLength={128}
+            value={name}
+            onValueChange={setName}
+          />
+        </div>
+      ) : null}
+      <div className="flex items-center gap-1">
+        <Button
+          size={props.size ?? "sm"}
+          variant="outline"
+          disabled={disabled}
+          onClick={() => void handleCreate()}
+        >
+          {pending === "create" ? <Spinner size="xs" /> : null}
+          {pending === "create" ? gt`Creating iPhone simulator…` : gt`Create iPhone simulator`}
+        </Button>
+        <Button
+          size="icon-sm"
+          variant={options ? "secondary" : "outline"}
+          disabled={disabled}
+          aria-label={gt`Simulator options`}
+          title={gt`Simulator options`}
+          aria-expanded={options !== null}
+          onClick={() => void toggleOptions()}
+        >
+          {pending === "list" ? <Spinner size="xs" /> : <SlidersHorizontal />}
+        </Button>
+      </div>
       {missingRuntime === "xsim" ? (
         <p className="max-w-sm text-xs text-muted-foreground">
           <T>

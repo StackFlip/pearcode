@@ -790,29 +790,22 @@ const compareIphonePreference = (left: SimctlDeviceType, right: SimctlDeviceType
   return left.name.localeCompare(right.name);
 };
 
-/** Selects the newest available iOS runtime and default iPhone device type for simulator creation. */
-export const selectDefaultIosRuntimeAndPhone = (
+export const iosSimulatorRuntimes = (
   runtimes: ReadonlyArray<SimctlRuntime>,
   deviceTypes: ReadonlyArray<SimctlDeviceType>,
-): {
-  readonly runtime: SimctlRuntime;
-  readonly deviceType: SimctlDeviceType;
-} | null => {
-  const availableIosRuntimes = runtimes
+) =>
+  runtimes
     .filter((runtime) => runtime.isAvailable && isIosRuntime(runtime))
-    .toSorted((a, b) => compareVersionDesc(a.version, b.version));
-
-  for (const runtime of availableIosRuntimes) {
-    const supportedPhones = runtime.supportedDeviceTypes.filter(isIphoneDeviceType);
-    const pool =
-      supportedPhones.length > 0 ? supportedPhones : deviceTypes.filter(isIphoneDeviceType);
-    const preferred = pool.toSorted(compareIphonePreference)[0];
-    if (preferred) {
-      return { runtime, deviceType: preferred };
-    }
-  }
-  return null;
-};
+    .toSorted((a, b) => compareVersionDesc(a.version, b.version))
+    .map(({ identifier, name, supportedDeviceTypes }) => ({
+      identifier,
+      name,
+      deviceTypes: (supportedDeviceTypes.length > 0 ? supportedDeviceTypes : deviceTypes)
+        .filter(isIphoneDeviceType)
+        .sort(compareIphonePreference)
+        .map(({ identifier, name }) => ({ identifier, name })),
+    }))
+    .filter((runtime) => runtime.deviceTypes.length > 0);
 
 /** Picks a simulator name based on `baseName` that avoids colliding with existing device names. */
 export const pickUniqueSimulatorName = (

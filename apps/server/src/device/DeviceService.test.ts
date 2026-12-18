@@ -2504,6 +2504,52 @@ describe("custom host agent entryPath forwarding", () => {
         ]);
         expect((yield* service.state).devices).toHaveLength(1);
 
+        const options = yield* service.listIosSimulatorOptions({});
+        expect(
+          options.runtimes.map((runtime) => [
+            runtime.name,
+            runtime.deviceTypes.map((phone) => phone.name),
+          ]),
+        ).toEqual([
+          ["iOS 26.5", ["iPhone 17e"]],
+          ["iOS 18.5", ["iPhone 16"]],
+        ]);
+        const older = options.runtimes[1]!;
+        const deviceTypeIdentifier = older.deviceTypes[0]!.identifier;
+        const incompatible = yield* service
+          .createIosSimulator({
+            deviceTypeIdentifier,
+            runtimeIdentifier: options.runtimes[0]!.identifier,
+          })
+          .pipe(Effect.flip);
+        expect(incompatible._tag).toBe("DevicePlatformUnavailableError");
+        expect(runCalls.filter((args) => args[1] === "create")).toHaveLength(1);
+        const custom = yield* service.createIosSimulator({
+          deviceTypeIdentifier,
+          runtimeIdentifier: older.identifier,
+          name: "QA phone",
+        });
+        expect(custom).toMatchObject({
+          status: "created",
+          name: "QA phone",
+          runtimeVersion: "iOS 18.5",
+        });
+        expect(runCalls.at(-1)).toEqual([
+          "simctl",
+          "create",
+          "QA phone",
+          deviceTypeIdentifier,
+          older.identifier,
+        ]);
+        yield* service.createIosSimulator({ deviceTypeIdentifier });
+        expect(runCalls.at(-1)).toEqual([
+          "simctl",
+          "create",
+          "iPhone 16",
+          deviceTypeIdentifier,
+          older.identifier,
+        ]);
+
         // Missing runtime reports actionable xsim guidance marker
         runtimesPayload = { runtimes: [] };
         const missing = yield* service.createIosSimulator({});

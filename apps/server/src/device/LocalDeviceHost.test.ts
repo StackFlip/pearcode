@@ -1112,15 +1112,17 @@ describe("AgentDevice directory permissions and diagnostics", () => {
         ).toBe(false);
 
         // simctl passthrough uses unified xtoolbox XSIM_* env dirs
-        yield* ready.run("xcrun", ["simctl", "list", "runtimes", "--json"]);
-        const runtimeCall = runnerCalls.find(
-          (c) => c.command === xtbBin && c.args.includes("runtimes"),
-        );
-        expect(runtimeCall?.env).toMatchObject({
-          XSIM_STATE_DIR: xsimStateDir,
-          XSIM_RUNTIMES_DIR: NodePath.join(baseDir, ".local", "share", "xtoolbox", "runtimes"),
-          XSIM_APPLE_STORE: NodePath.join(baseDir, ".local", "share", "xtoolbox", "apple"),
-        });
+        for (const resource of ["runtimes", "devicetypes"]) {
+          yield* ready.run("xcrun", ["simctl", "list", resource, "--json"]);
+          const call = runnerCalls.find(
+            (c) => c.command === xtbBin && c.args.join(" ") === `simctl list ${resource} --json`,
+          );
+          expect(call?.env).toMatchObject({
+            XSIM_STATE_DIR: xsimStateDir,
+            XSIM_RUNTIMES_DIR: NodePath.join(baseDir, ".local", "share", "xtoolbox", "runtimes"),
+            XSIM_APPLE_STORE: NodePath.join(baseDir, ".local", "share", "xtoolbox", "apple"),
+          });
+        }
 
         // Streaming stderr chunks emit live boot phases in monotonic order for boot and attach,
         // and terminal boot failures surface through the serve-sim bridge.

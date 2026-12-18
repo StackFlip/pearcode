@@ -118,7 +118,7 @@ describe("device setup guidance", () => {
       ready: true,
       message: "xsim and iOS Simulator are available.",
     });
-    expect(iosSimulatorCreationTarget(readyXsim)).toBeNull();
+    expect(iosSimulatorCreationTarget(readyXsim)).toEqual(iosSimulatorCreationTarget(emptyXsim));
 
     const remoteXsim = deviceState({
       hostStatus: "idle",
