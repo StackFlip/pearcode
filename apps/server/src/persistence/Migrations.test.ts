@@ -132,7 +132,7 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("still starts after a newer build recorded a later V2 migration", () =>
+  it.effect("refuses a newer schema even when all known migrations have run", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();
@@ -141,7 +141,26 @@ describe("runMigrations", () => {
         VALUES (${newerMigrationId}, 'NewerV2Migration')
       `;
 
-      assert.deepStrictEqual(yield* runMigrations(), []);
+      const before = yield* history;
+      const error = yield* Effect.flip(runMigrations());
+      assert.strictEqual(error._tag, "MigrationError");
+      assert.include(error.message, `migration id ${newerMigrationId}`);
+      assert.include(error.message, "T3CODE_HOME");
+      assert.deepStrictEqual(yield* history, before);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("rejects unknown ids below the latest migration before applying pending changes", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 54 });
+      yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (0, 'Unknown')`;
+      const before = yield* history;
+
+      const error = yield* Effect.flip(runMigrations());
+      assert.include(error.message, "migration id 0");
+      assert.deepStrictEqual(yield* history, before);
+      assert.strictEqual(yield* v2TableCount, 0);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
