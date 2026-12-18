@@ -91,7 +91,7 @@ export const make = Effect.gen(function* () {
   const ownedPathMarker = path.join(environment.stateDir, "cli-command-path-entry");
   // Written before PATH changes, so a retry can claim an entry whose record failed.
   const pendingPathMarker = path.join(environment.stateDir, "cli-command-path-entry-pending");
-  const firstLaunchMarker = path.join(environment.stateDir, "cli-command-first-launch");
+  const firstLaunchMarker = path.join(environment.stateDir, "pearcode-cli-first-launch");
 
   const fail = (message: string) => new DesktopCliCommandError({ message });
   const exists = (target: string) => fs.exists(target).pipe(Effect.orElseSucceed(() => false));
