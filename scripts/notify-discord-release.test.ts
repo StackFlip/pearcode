@@ -283,10 +283,10 @@ it.layer(NodeServices.layer)("Discord release CLI and workflow", (it) => {
             version,
           ]),
         );
-      assert.equal(yield* validateVersion("0.1.17-pear.1"), 0);
-      assert.equal(yield* validateVersion("0.1.17"), 0);
-      assert.notEqual(yield* validateVersion("0.1.17-pear.0"), 0);
-      assert.notEqual(yield* validateVersion("0.1.17-nightly.20261217.1"), 0);
+      assert.equal(yield* validateVersion("0.1.16-pear.1"), 0);
+      assert.equal(yield* validateVersion("0.1.16"), 0);
+      assert.notEqual(yield* validateVersion("0.1.16-pear.0"), 0);
+      assert.notEqual(yield* validateVersion("0.1.16-nightly.20261217.1"), 0);
     }),
   );
 });

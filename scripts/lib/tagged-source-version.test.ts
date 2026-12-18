@@ -52,6 +52,6 @@ it("reports the single stable tag on HEAD unless a release manifest was edited",
   repo.git("commit", "--quiet", "--no-gpg-sign", "--allow-empty", "-m", "after release");
   expect(resolve()).toBe("0.1.5");
 
-  repo.git("tag", "--no-sign", "-a", "v0.1.17-pear.1", "-m", "pear release");
-  expect(resolve()).toBe("0.1.17-pear.1");
+  repo.git("tag", "--no-sign", "-a", "v0.1.16-pear.1", "-m", "pear release");
+  expect(resolve()).toBe("0.1.16-pear.1");
 });

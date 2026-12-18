@@ -831,7 +831,7 @@ describe("DesktopUpdates under a managed policy", () => {
   it.effect(
     "keeps -pear.N releases on latest track with allowPrerelease false and accepts -pear upgrades",
     () => {
-      const harness = makeHarness({ appVersion: "0.1.17-pear.1" });
+      const harness = makeHarness({ appVersion: "0.1.16-pear.1" });
 
       return Effect.scoped(
         Effect.gen(function* () {
@@ -843,16 +843,16 @@ describe("DesktopUpdates under a managed policy", () => {
           assert.equal((yield* updates.getState).channel, "latest");
 
           harness.emit("update-available", {
-            version: "0.1.17-pear.2",
+            version: "0.1.16-pear.2",
             releaseNotes: "- fix: pear auto-update",
           });
           yield* flushCallbacks;
 
           const offered = yield* updates.getState;
           assert.equal(offered.status, "available");
-          assert.equal(offered.availableVersion, "0.1.17-pear.2");
+          assert.equal(offered.availableVersion, "0.1.16-pear.2");
           assert.deepEqual(offered.releaseNotes, [
-            { version: "0.1.17-pear.2", items: ["fix: pear auto-update"], totalItems: 1 },
+            { version: "0.1.16-pear.2", items: ["fix: pear auto-update"], totalItems: 1 },
           ]);
         }),
       ).pipe(Effect.provide(harness.layer));

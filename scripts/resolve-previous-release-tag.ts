@@ -118,6 +118,9 @@ const comparePrereleaseIdentifiers = (left: string, right: string): number => {
   return String.Order(left, right);
 };
 
+const isPearPrerelease = (prerelease: ReadonlyArray<string>): boolean =>
+  prerelease[0] === "pear" && prerelease.length === 2 && /^[1-9]\d*$/.test(prerelease[1] ?? "");
+
 const compareStableVersions = (left: StableVersion, right: StableVersion): number => {
   if (left.major !== right.major) return left.major - right.major;
   if (left.minor !== right.minor) return left.minor - right.minor;
@@ -126,8 +129,13 @@ const compareStableVersions = (left: StableVersion, right: StableVersion): numbe
   const leftHasPrerelease = left.prerelease.length > 0;
   const rightHasPrerelease = right.prerelease.length > 0;
   if (!leftHasPrerelease && !rightHasPrerelease) return 0;
-  if (!leftHasPrerelease) return 1;
-  if (!rightHasPrerelease) return -1;
+
+  // Post-release `-pear.N` tags extend their base upstream `X.Y.Z` release rather than preceding it.
+  const leftIsPear = isPearPrerelease(left.prerelease);
+  const rightIsPear = isPearPrerelease(right.prerelease);
+  if (!leftHasPrerelease) return rightIsPear ? -1 : 1;
+  if (!rightHasPrerelease) return leftIsPear ? 1 : -1;
+  if (leftIsPear !== rightIsPear) return leftIsPear ? 1 : -1;
 
   const maxLength = Math.max(left.prerelease.length, right.prerelease.length);
   for (let index = 0; index < maxLength; index += 1) {

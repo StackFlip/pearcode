@@ -108,8 +108,8 @@ describe("GitHubProvider nightly lookup", () => {
 
 describe("GitHubProvider stable -pear.N lookup", () => {
   it.each([
-    ["0.1.16", "v0.1.17-pear.1", "latest.yml"],
-    ["0.1.17-pear.1", "v0.1.17-pear.2", "latest.yml"],
+    ["0.1.15", "v0.1.16-pear.1", "latest.yml"],
+    ["0.1.16-pear.1", "v0.1.16-pear.2", "latest.yml"],
   ])(
     "offers %s -> %s from /releases/latest without allowPrerelease",
     async (current, latestTag, channelFile) => {
@@ -129,7 +129,7 @@ describe("GitHubProvider stable -pear.N lookup", () => {
             request: async ({ path = "" }: { readonly path?: string | null }) => {
               requestedPaths.push(path ?? "");
               if (path === "/StackFlip/pearcode/releases.atom") {
-                return atomFeed(["v0.1.17-nightly.20261217.1", latestTag]);
+                return atomFeed(["v0.1.16-nightly.20261217.1", latestTag]);
               }
               if (path === "/StackFlip/pearcode/releases/latest") {
                 return JSON.stringify({ tag_name: latestTag });

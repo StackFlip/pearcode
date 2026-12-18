@@ -97,20 +97,20 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
 
   it("keeps -pear.N release notes on the latest track", () => {
     const notes = releaseNotesOfOfferedVersion({
-      version: "0.1.17-pear.1",
+      version: "0.1.16-pear.1",
       releaseNotes: "- fix: Linux xsim discovery",
-      releaseName: "Pear Code v0.1.17-pear.1",
+      releaseName: "Pear Code v0.1.16-pear.1",
     });
     const result = normalizeDesktopUpdateReleaseNotes(
       notes,
-      "0.1.17-pear.1",
+      "0.1.16-pear.1",
       "latest",
       "2026-12-17T12:00:00.000Z",
     );
     expect(result).toEqual({
       releaseNotes: [
         {
-          version: "0.1.17-pear.1",
+          version: "0.1.16-pear.1",
           releasedAt: "2026-12-17T12:00:00.000Z",
           items: ["fix: Linux xsim discovery"],
           totalItems: 1,

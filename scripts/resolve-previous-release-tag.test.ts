@@ -44,33 +44,41 @@ it.effect("keeps preview tags in their own series", () =>
   }),
 );
 
-it.effect("orders -pear.N tags in the stable series following upstream tags", () =>
+it.effect("orders -pear.N tags after their base upstream tag in the stable series", () =>
   Effect.gen(function* () {
-    const firstPear = yield* resolvePreviousReleaseTag("stable", "v0.1.17-pear.1", [
+    const firstPear = yield* resolvePreviousReleaseTag("stable", "v0.1.16-pear.1", [
       "v0.1.15",
       "v0.1.16",
-      "v0.1.17-nightly.20261217.1",
-      "v0.1.17-preview.20261217.1",
-      "v0.1.17-pear.0",
-      "v0.1.17-pear.1",
+      "v0.1.16-nightly.20261217.1",
+      "v0.1.16-preview.20261217.1",
+      "v0.1.16-pear.0",
+      "v0.1.16-pear.1",
     ]);
     assert.equal(firstPear, "v0.1.16");
 
-    const secondPear = yield* resolvePreviousReleaseTag("stable", "v0.1.17-pear.2", [
+    const secondPear = yield* resolvePreviousReleaseTag("stable", "v0.1.16-pear.2", [
+      "v0.1.15",
       "v0.1.16",
-      "v0.1.17-pear.1",
-      "v0.1.17-pear.2",
+      "v0.1.16-pear.1",
+      "v0.1.16-pear.2",
     ]);
-    assert.equal(secondPear, "v0.1.17-pear.1");
+    assert.equal(secondPear, "v0.1.16-pear.1");
 
     const nextUpstream = yield* resolvePreviousReleaseTag("stable", "v0.1.17", [
       "v0.1.16",
-      "v0.1.17-pear.1",
-      "v0.1.17-pear.2",
+      "v0.1.16-pear.1",
+      "v0.1.16-pear.2",
     ]);
-    assert.equal(nextUpstream, "v0.1.17-pear.2");
+    assert.equal(nextUpstream, "v0.1.16-pear.2");
 
-    const invalidPear = yield* resolvePreviousReleaseTag("stable", "v0.1.17-pear.0", [
+    const nextUpstreamPear = yield* resolvePreviousReleaseTag("stable", "v0.1.17-pear.1", [
+      "v0.1.16",
+      "v0.1.16-pear.1",
+      "v0.1.16-pear.2",
+    ]);
+    assert.equal(nextUpstreamPear, "v0.1.16-pear.2");
+
+    const invalidPear = yield* resolvePreviousReleaseTag("stable", "v0.1.16-pear.0", [
       "v0.1.16",
     ]).pipe(Effect.flip);
     assert.equal(invalidPear._tag, "InvalidReleaseTagError");
