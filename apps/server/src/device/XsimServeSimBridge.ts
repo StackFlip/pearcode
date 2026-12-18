@@ -449,6 +449,7 @@ export async function startXsimServeSimBridge(
     string,
     { width: number; height: number; orientation: string; scale?: number }
   >();
+  let stopped = false;
   const activeCleanup = new Set<() => void>();
   const inputChannels = new Map<string, UpstreamInputChannel>();
   const socketCache = new Map<string, { path: string; expiresAt: number }>();
@@ -547,7 +548,7 @@ export async function startXsimServeSimBridge(
   ): Promise<boolean> => {
     if (events.length === 0) return true;
     const sock = await resolveCachedSocket(udid);
-    if (!sock) return false;
+    if (stopped || !sock) return false;
 
     const channel = getOrCreateInputChannel(udid);
 
@@ -563,6 +564,10 @@ export async function startXsimServeSimBridge(
     if (channel.wsUnsupportedSocketPath !== sock) {
       if (!channel.ws || channel.ws.destroyed) {
         const opened = await openUpstreamInputWs(sock);
+        if (stopped) {
+          if (opened.kind === "open") opened.socket.destroy();
+          return false;
+        }
         if (opened.kind === "open") {
           const ws = opened.socket;
           channel.ws = ws;
@@ -1735,6 +1740,14 @@ export async function startXsimServeSimBridge(
   });
 
   server.on("upgrade", async (req, socket: NodeNet.Socket) => {
+    // HTTP closeAllConnections excludes upgraded sockets, even during screen discovery.
+    const cleanup = () => {
+      activeCleanup.delete(cleanup);
+      if (!socket.destroyed) socket.destroy();
+    };
+    activeCleanup.add(cleanup);
+    socket.on("close", cleanup);
+    socket.on("error", cleanup);
     try {
       if (!isAuthorized(req.headers.authorization, token)) {
         socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
@@ -1770,6 +1783,7 @@ export async function startXsimServeSimBridge(
       );
 
       const info = await getScreenInfo(udid);
+      if (socket.destroyed) return;
       const configPayload = Buffer.from(
         JSON.stringify({
           width: info.width,
@@ -1789,14 +1803,6 @@ export async function startXsimServeSimBridge(
 
       let rxBuffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
       let wsFrameChain = Promise.resolve();
-      const cleanup = () => {
-        activeCleanup.delete(cleanup);
-        if (!socket.destroyed) socket.destroy();
-      };
-      activeCleanup.add(cleanup);
-      socket.on("close", cleanup);
-      socket.on("error", cleanup);
-
       socket.on("data", (chunk: Buffer) => {
         rxBuffer = rxBuffer.byteLength === 0 ? chunk : Buffer.concat([rxBuffer, chunk]);
         while (rxBuffer.byteLength >= 2) {
@@ -1871,6 +1877,8 @@ export async function startXsimServeSimBridge(
     origin: `http://127.0.0.1:${addr.port}`,
     token,
     stop: async () => {
+      stopped = true;
+      const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       for (const channel of inputChannels.values()) {
         if (channel.ws && !channel.ws.destroyed) channel.ws.destroy();
         channel.ws = null;
@@ -1881,7 +1889,7 @@ export async function startXsimServeSimBridge(
       appstateListeners.clear();
       for (const cleanup of Array.from(activeCleanup)) cleanup();
       server.closeAllConnections?.();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await closed;
     },
   };
 }

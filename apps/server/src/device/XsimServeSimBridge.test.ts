@@ -41,6 +41,48 @@ const withTempDir = (prefix: string) =>
   );
 
 describe("XsimServeSimBridge", () => {
+  it("closes upgraded sockets even when screen discovery is still pending", async () => {
+    const discovery = Promise.withResolvers<null>();
+    const bridge = await startXsimServeSimBridge({
+      listSimulators: async () => [],
+      resolveSocket: () => discovery.promise,
+      runSimctl: async () => ({ stdout: "", stderr: "", code: 0 }),
+      fetchAx: async () => [],
+    });
+    const request = NodeHttp.get(`${bridge.origin}/vendor/serve-sim/helper/ws?device=IOS-SIM`, {
+      headers: {
+        authorization: `Bearer ${bridge.token}`,
+        connection: "Upgrade",
+        upgrade: "websocket",
+        "sec-websocket-version": "13",
+        "sec-websocket-key": NodeCrypto.randomBytes(16).toString("base64"),
+      },
+    });
+    const upgraded = await new Promise<NodeNet.Socket>((resolve, reject) => {
+      request.once("error", reject);
+      request.once("response", (response) =>
+        reject(new Error(`Upgrade failed: ${response.statusCode}`)),
+      );
+      request.once("upgrade", (_response, socket) => resolve(socket));
+    }).catch(async (error: unknown) => {
+      discovery.resolve(null);
+      await bridge.stop();
+      throw error;
+    });
+    const received = new Promise<boolean>((resolve) => {
+      upgraded.once("data", () => resolve(true));
+      upgraded.once("close", () => resolve(false));
+    });
+    const stopped = bridge.stop();
+    discovery.resolve(null);
+    try {
+      assert.isFalse(await received);
+    } finally {
+      upgraded.destroy();
+      await stopped;
+    }
+  });
+
   it.effect(
     "enforces auth, streams AVCC seed frames, translates WS input, and runs xsim-agent-cli",
     () =>
