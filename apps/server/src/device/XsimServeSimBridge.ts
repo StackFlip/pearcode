@@ -137,8 +137,20 @@ const WsTouchSchema = Schema.Struct({
 const decodeWsTouch = Schema.decodeUnknownOption(Schema.fromJsonString(WsTouchSchema));
 
 const WsButtonSchema = Schema.Struct({
-  button: Schema.String,
+  button: Schema.Literals([
+    "home",
+    "lock",
+    "volume_up",
+    "volume_down",
+    "app_switcher",
+    "toggle_keyboard",
+  ]),
 });
+const hardwareButtons = {
+  lock: XSIM_HARDWARE_BUTTON.lock,
+  volume_up: XSIM_HARDWARE_BUTTON.volumeUp,
+  volume_down: XSIM_HARDWARE_BUTTON.volumeDown,
+} as const;
 const decodeWsButton = Schema.decodeUnknownOption(Schema.fromJsonString(WsButtonSchema));
 
 const WsKeySchema = Schema.Struct({
@@ -771,6 +783,24 @@ export async function startXsimServeSimBridge(
     return run;
   };
 
+  const postControl = async (
+    udid: string,
+    path: "/control/orientation" | "/control/keyboard" | "/input",
+    body: string,
+  ) => {
+    await getOrCreateInputChannel(udid).queue;
+    const sock = await resolveCachedSocket(udid);
+    if (!sock) return;
+    await xsimUnixRequest(sock, {
+      path,
+      method: "POST",
+      headers: { "content-type": path === "/input" ? "application/json" : "text/plain" },
+      body,
+    }).catch(() => {
+      invalidateCachedSocket(udid);
+    });
+  };
+
   const handleWsFrame = async (udid: string, payload: Buffer): Promise<void> => {
     if (payload.byteLength < 1) return;
     const tag = payload[0]!;
@@ -791,14 +821,18 @@ export async function startXsimServeSimBridge(
         return;
       }
       if (msg.button === "app_switcher") {
-        void sendInputEvents(udid, [{ kind: "home" }, { kind: "home" }]).catch(() => undefined);
-        return;
+        return postControl(
+          udid,
+          "/input",
+          JSON.stringify({ type: "gesture", gesture: "app-switcher" }),
+        );
       }
-      if (msg.button === "lock") {
-        void sendInputEvents(udid, [
-          { kind: "hardwareButtonTap", button: XSIM_HARDWARE_BUTTON.lock },
-        ]).catch(() => undefined);
+      if (msg.button === "toggle_keyboard") {
+        return postControl(udid, "/control/keyboard", "toggle");
       }
+      void sendInputEvents(udid, [
+        { kind: "hardwareButtonTap", button: hardwareButtons[msg.button] },
+      ]).catch(() => undefined);
       return;
     }
     if (tag === IOS_MSG_KEY) {
@@ -812,19 +846,7 @@ export async function startXsimServeSimBridge(
     if (tag === IOS_MSG_ORIENTATION) {
       const msg = decodeJsonSync(decodeWsOrientation, jsonText);
       if (!msg) return;
-      await getOrCreateInputChannel(udid).queue;
-      const sock = await resolveCachedSocket(udid);
-      if (!sock) return;
-      const nextOrientation = toXsimOrientation(msg.orientation);
-      await xsimUnixRequest(sock, {
-        path: "/control/orientation",
-        method: "POST",
-        headers: { "content-type": "text/plain" },
-        body: nextOrientation,
-      }).catch(() => {
-        invalidateCachedSocket(udid);
-      });
-      return;
+      return postControl(udid, "/control/orientation", toXsimOrientation(msg.orientation));
     }
     if (tag === IOS_MSG_TEXT) {
       const msg = decodeJsonSync(decodeWsText, jsonText);

@@ -92,6 +92,7 @@ describe("XsimServeSimBridge", () => {
           const socketPath = NodePath.join(dir, "serve.sock");
           const receivedInputs: Array<Buffer> = [];
           const receivedOrientations: Array<string> = [];
+          const receivedControls: Array<string> = [];
           const launchedApps: Array<string> = [];
           const udid = "IOS-SIM-001";
 
@@ -124,6 +125,17 @@ describe("XsimServeSimBridge", () => {
                 res.write("--xsimframe\r\nContent-Type: image/jpeg\r\n\r\n");
                 res.write(FAKE_JPEG);
                 res.write("\r\n");
+                return;
+              }
+              if (
+                req.method === "POST" &&
+                ((req.url === "/control/keyboard" &&
+                  req.headers["content-type"] === "text/plain") ||
+                  (req.url === "/input" && req.headers["content-type"] === "application/json"))
+              ) {
+                receivedControls.push(`${req.url} ${body.toString("utf8")}`);
+                res.writeHead(200);
+                res.end('{"ok":true}');
                 return;
               }
               if (req.url === "/input") {
@@ -275,14 +287,24 @@ describe("XsimServeSimBridge", () => {
                           ]),
                         ),
                       );
-                      socket.write(
-                        encodeMaskedClientFrame(
-                          Buffer.concat([
-                            Buffer.from([0x04]),
-                            Buffer.from(JSON.stringify({ button: "home" })),
-                          ]),
-                        ),
-                      );
+                      for (const button of [
+                        "home",
+                        "lock",
+                        "volume_up",
+                        "volume_down",
+                        "app_switcher",
+                        "toggle_keyboard",
+                        "unknown",
+                      ]) {
+                        socket.write(
+                          encodeMaskedClientFrame(
+                            Buffer.concat([
+                              Buffer.from([0x04]),
+                              Buffer.from(JSON.stringify({ button })),
+                            ]),
+                          ),
+                        );
+                      }
                       socket.write(
                         encodeMaskedClientFrame(
                           Buffer.concat([
@@ -318,9 +340,21 @@ describe("XsimServeSimBridge", () => {
 
           assert.equal(wsMessages[0]?.[0], 0x82);
           assert.equal(wsMessages[1]?.[0], 0x83);
-          assert.isTrue(receivedInputs.some((pkt) => pkt[0] === 1));
-          assert.isTrue(receivedInputs.some((pkt) => pkt[0] === 4));
-          assert.isTrue(receivedInputs.some((pkt) => pkt[0] === 5 && pkt[3] === 0x04));
+          assert.deepEqual(
+            receivedInputs.map((pkt) => [...pkt]),
+            [
+              [1, 0, 0x13, 0x88, 0x13, 0x88],
+              [4, 0, 0, 0, 0, 0],
+              [10, 0, 0, 1, 0, 0],
+              [10, 0, 1, 0x95, 0, 0],
+              [10, 0, 1, 0x96, 0, 0],
+              [5, 0, 0, 4, 0, 1],
+            ],
+          );
+          assert.deepEqual(receivedControls, [
+            '/input {"type":"gesture","gesture":"app-switcher"}',
+            "/control/keyboard toggle",
+          ]);
           assert.deepEqual(receivedOrientations, ["landscape-left"]);
 
           const cliPath = yield* ensureXsimAgentCli(dir).pipe(Effect.provide(NodeServices.layer));

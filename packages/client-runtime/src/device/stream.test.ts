@@ -406,6 +406,36 @@ describe("shared device stream readiness and recovery", () => {
     vi.unstubAllGlobals();
   });
 
+  it("sends iOS hardware buttons on the admitted input socket", async () => {
+    const { client, sockets } = recoveryFixture();
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const input = sockets[0]!;
+    input.onmessage?.({ data: Uint8Array.of(0x83).buffer });
+    client.pressButton("power");
+    client.pressButton("volumeUp");
+    client.pressButton("volumeDown");
+    client.pressButton("toggleKeyboard");
+    client.pressButton("appSwitcher");
+    client.pressButton("home");
+    client.pressButton("home");
+    expect(
+      input.send.mock.calls.map(([packet]) => {
+        const bytes = packet as Uint8Array;
+        return [bytes[0], JSON.parse(new TextDecoder().decode(bytes.subarray(1)))];
+      }),
+    ).toEqual([
+      [0x04, { button: "lock" }],
+      [0x04, { button: "volume_up" }],
+      [0x04, { button: "volume_down" }],
+      [0x04, { button: "toggle_keyboard" }],
+      [0x04, { button: "app_switcher" }],
+      [0x04, { button: "home" }],
+      [0x04, { button: "app_switcher" }],
+    ]);
+    client.stop();
+  });
+
   it("streams and drives a serve-sim-only Android device over serve-sim's AVCC and input socket", async () => {
     const { client, events, fetch, sockets, videoBodies, decoders } = recoveryFixture(
       "android",
@@ -445,6 +475,7 @@ describe("shared device stream readiness and recovery", () => {
     expect(events.onInputConnected).toHaveBeenLastCalledWith(true, undefined);
     client.sendTouch("begin", 0.25, 0.5);
     client.pressButton("back");
+    client.pressButton("volumeUp");
     const sent = input.send.mock.calls.map(([payload]) => {
       const bytes = payload as Uint8Array;
       return [bytes[0], JSON.parse(new TextDecoder().decode(bytes.subarray(1)))];

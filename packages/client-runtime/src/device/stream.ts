@@ -129,7 +129,17 @@ export interface DeviceStreamTarget {
   readonly serveSimOnly?: boolean;
 }
 
-export type DeviceHardwareButton = "home" | "back" | "recents" | "power" | "appSwitcher";
+const IOS_BUTTONS = {
+  home: "home",
+  recents: "app_switcher",
+  appSwitcher: "app_switcher",
+  power: "lock",
+  volumeUp: "volume_up",
+  volumeDown: "volume_down",
+  toggleKeyboard: "toggle_keyboard",
+} as const;
+
+export type DeviceHardwareButton = keyof typeof IOS_BUTTONS | "back";
 
 const RETRY_DELAY_MS = 1_000;
 const EARLY_RETRY_DELAYS_MS = [150, 300, 500, RETRY_DELAY_MS] as const;
@@ -1672,17 +1682,16 @@ export function createDeviceStreamClient(
       lastHomePress = pressed === "home" && !doubleHome ? now : -Infinity;
       const button = doubleHome ? "appSwitcher" : pressed;
       if (avcc) {
-        const name =
-          button === "home"
-            ? "home"
-            : button === "appSwitcher" || button === "recents"
-              ? "app_switcher"
-              : button === "power"
-                ? "lock"
-                : button === "back" && platform === "android"
-                  ? "back"
-                  : null;
-        if (name) send(taggedJson(IOS_MSG_BUTTON, { button: name }));
+        if (button === "back") {
+          if (platform === "android") send(taggedJson(IOS_MSG_BUTTON, { button: "back" }));
+          return;
+        }
+        if (
+          serveSimOnly &&
+          (button === "volumeUp" || button === "volumeDown" || button === "toggleKeyboard")
+        )
+          return;
+        send(taggedJson(IOS_MSG_BUTTON, { button: IOS_BUTTONS[button] }));
         return;
       }
       const type = button === "appSwitcher" ? "recents" : button;

@@ -4,6 +4,11 @@ import {
   ChevronLeft,
   Home,
   Keyboard,
+  KeyboardOff,
+  LockKeyhole,
+  PanelsLeftRight,
+  Volume1,
+  Volume2,
   Box,
   Maximize,
   MoreHorizontal,
@@ -38,7 +43,7 @@ import type { DeviceControls } from "./useDeviceControls";
 
 export function DeviceControlsRail(props: {
   platform: DevicePlatform;
-  hostKind: DeviceHostSummary["kind"] | undefined;
+  host: DeviceHostSummary | undefined;
   handle: DeviceStreamHandle | null;
   view: DeviceViewControls;
   controls: DeviceControls;
@@ -54,7 +59,10 @@ export function DeviceControlsRail(props: {
   const popupSide = "left";
   const settings = controls.detail?.settings;
   const inputDisabled = !handle?.inputConnected;
-  const runsHostCommands = props.hostKind === "local" || props.hostKind === "ssh";
+  const runsHostCommands = props.host?.kind === "local" || props.host?.kind === "ssh";
+  const xsim = props.host?.platforms.some(
+    (entry) => entry.platform === "ios" && entry.runtime === "xsim",
+  );
   const nextAppearance = settings?.appearance === "dark" ? "light" : "dark";
   const gt = useGT();
   const m = useMessages();
@@ -122,15 +130,61 @@ export function DeviceControlsRail(props: {
               </Menu>
             ) : null}
           </>
-        ) : props.hostKind === "simlock" ? null : (
-          <RailButton
-            tooltipSide={popupSide}
-            label={gt`Rotate device`}
-            disabled={inputDisabled || !!view.keyboard?.attached}
-            onClick={() => handle?.rotate()}
-          >
-            <RotateCcw />
-          </RailButton>
+        ) : props.host?.kind === "simlock" ? null : (
+          <>
+            <RailButton
+              tooltipSide={popupSide}
+              label={gt`App Switcher`}
+              disabled={inputDisabled}
+              onClick={() => handle?.pressButton("appSwitcher")}
+            >
+              <PanelsLeftRight />
+            </RailButton>
+            <RailButton
+              tooltipSide={popupSide}
+              label={gt({ context: "iOS lock button" })`Lock`}
+              disabled={inputDisabled}
+              onClick={() => handle?.pressButton("power")}
+            >
+              <LockKeyhole />
+            </RailButton>
+            {xsim ? (
+              <>
+                <RailButton
+                  tooltipSide={popupSide}
+                  label={gt`Volume up`}
+                  disabled={inputDisabled}
+                  onClick={() => handle?.pressButton("volumeUp")}
+                >
+                  <Volume2 />
+                </RailButton>
+                <RailButton
+                  tooltipSide={popupSide}
+                  label={gt`Volume down`}
+                  disabled={inputDisabled}
+                  onClick={() => handle?.pressButton("volumeDown")}
+                >
+                  <Volume1 />
+                </RailButton>
+                <RailButton
+                  tooltipSide={popupSide}
+                  label={gt`Toggle software keyboard`}
+                  disabled={inputDisabled}
+                  onClick={() => handle?.pressButton("toggleKeyboard")}
+                >
+                  <KeyboardOff />
+                </RailButton>
+              </>
+            ) : null}
+            <RailButton
+              tooltipSide={popupSide}
+              label={gt`Rotate device`}
+              disabled={inputDisabled || !!view.keyboard?.attached}
+              onClick={() => handle?.rotate()}
+            >
+              <RotateCcw />
+            </RailButton>
+          </>
         )}
         {runsHostCommands ? (
           <>
@@ -202,7 +256,7 @@ export function DeviceControlsRail(props: {
             </RailButton>
           </>
         ) : null}
-        {props.hostKind === "simlock" ? null : (
+        {props.host?.kind === "simlock" ? null : (
           <RailButton
             tooltipSide={popupSide}
             label={props.screenshotPending ? gt`Capturing screenshot` : gt`Save screenshot`}
@@ -241,7 +295,9 @@ export function DeviceControlsRail(props: {
             <MenuSeparator />
             <MenuItem variant="destructive" onClick={props.onPowerOff}>
               <Power />
-              {props.hostKind === "simlock" ? gt`Return device to the pool` : gt`Power off device`}
+              {props.host?.kind === "simlock"
+                ? gt`Return device to the pool`
+                : gt`Power off device`}
             </MenuItem>
           </MenuPopup>
         </Menu>

@@ -15,8 +15,7 @@ const DOWNLOAD_URL_LIFETIME_MS = 60_000;
 export function DeviceWorkspace(props: {
   environmentId: EnvironmentId;
   device: DeviceSummary;
-  hostLabel: string;
-  hostKind: DeviceHostSummary["kind"] | undefined;
+  host: DeviceHostSummary | undefined;
   hostDiagnostics: string | undefined;
   visible: boolean;
   onFloat: () => void;
@@ -32,7 +31,7 @@ export function DeviceWorkspace(props: {
   const capturing = useRef(false);
   const access = useDeviceHubAccess(props.environmentId, props.device.hostId);
   // Settings and tools run commands on the device's own machine, which Expo and Simlock do not expose.
-  const runsHostCommands = props.hostKind === "local" || props.hostKind === "ssh";
+  const runsHostCommands = props.host?.kind === "local" || props.host?.kind === "ssh";
   const controls = useDeviceControls({
     ...props,
     access,
@@ -77,17 +76,17 @@ export function DeviceWorkspace(props: {
             environmentId={props.environmentId}
             platform={props.device.platform}
             deviceName={props.device.name}
-            deviceDescription={`${props.hostLabel} · ${props.device.version}`}
+            deviceDescription={`${props.host?.label ?? gt`Device host`} · ${props.device.version}`}
             deviceId={props.device.id}
             hostId={props.device.hostId}
             visible={props.visible}
-            serveSimOnly={props.hostKind === "simlock"}
+            serveSimOnly={props.host?.kind === "simlock"}
             axOverlay={axOverlay}
             allowPhoneView
             renderControls={(view) => (
               <DeviceControlsRail
                 platform={props.device.platform}
-                hostKind={props.hostKind}
+                host={props.host}
                 handle={view.handle}
                 view={view}
                 controls={controls}

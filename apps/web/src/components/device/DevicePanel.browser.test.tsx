@@ -13,6 +13,7 @@ import type { RightPanelSurface } from "~/rightPanelStore";
 
 import { act, render } from "../../../test/render";
 
+import type { DeviceViewControls } from "./DeviceStreamView";
 import { DevicePanel } from "./DevicePanel";
 import "~/index.css";
 
@@ -39,6 +40,8 @@ const mocks = vi.hoisted(() => ({
   shutdown: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   listIosSimulatorOptions: vi.fn<(request: unknown) => Promise<CommandResult>>(),
   createIosSimulator: vi.fn<(request: unknown) => Promise<CommandResult>>(),
+  pressButton: vi.fn(),
+  rotate: vi.fn(),
   openDevice: vi.fn(),
   closeSurface: vi.fn(),
 }));
@@ -97,6 +100,7 @@ vi.mock("~/state/device", async () => {
       Atom.make(() => Effect.promise(() => mocks.list({ environmentId, input: {} }))),
     ),
     NO_DEVICE_PROBE_ATOM: Atom.make(AsyncResult.initial<void, never>()),
+    useDeviceHubAccess: () => null,
     useDeviceState: () => ({ state: currentState, loaded: true }),
   };
 });
@@ -125,10 +129,25 @@ vi.mock("~/components/preview/agentOpenedPreviews", () => ({
   trackUserDeviceOpen: () => () => undefined,
 }));
 vi.mock("~/components/device/DeviceHostUpdates", () => ({ DeviceHostUpdates: () => null }));
-vi.mock("~/components/device/DeviceWorkspace", () => ({
-  DeviceWorkspace: ({ onPowerOff }: { onPowerOff: () => void }) => (
-    <button onClick={onPowerOff}>Power off</button>
-  ),
+vi.mock("~/components/device/useDeviceControls", () => ({
+  useDeviceControls: () => ({ detail: null, disabled: true }),
+}));
+vi.mock("~/components/device/DeviceStreamView", () => ({
+  DeviceStreamView: ({
+    renderControls,
+  }: {
+    renderControls: (view: DeviceViewControls) => ReactNode;
+  }) =>
+    renderControls({
+      streaming: true,
+      phone: false,
+      phoneUnavailableReason: null,
+      keyboard: null,
+      showFlat: vi.fn(),
+      showPhone: vi.fn(),
+      resetView: vi.fn(),
+      handle: { inputConnected, pressButton: mocks.pressButton, rotate: mocks.rotate },
+    }),
 }));
 vi.mock("~/components/preview/PreviewPanelShell", () => ({
   PreviewPanelShell: ({ children }: { children: ReactNode }) => (
@@ -150,7 +169,7 @@ const switches = [
 ] as const;
 const threadB = switches[0][1];
 const picker: Extract<RightPanelSurface, { kind: "device" }> = { id: "device", kind: "device" };
-const phoneTarget = { hostId: "local", deviceId: "phone", platform: "ios", name: "Phone" };
+const phoneTarget = { hostId: "local", deviceId: "phone", platform: "ios", name: "Phone" } as const;
 const opened = { _tag: "Success", value: { hostId: "local", deviceId: "phone" } } as const;
 const failed = { _tag: "Failure", cause: new Error("boom") } as const;
 
@@ -160,6 +179,7 @@ const deferred = () => {
   return { promise, settle };
 };
 
+let inputConnected: boolean;
 let container: HTMLDivElement;
 // Fixed key and a changing threadRef, as RightPanelSurfaceContent mounts it.
 const devicePanel = (threadRef: ScopedThreadRef, surface = picker) => (
@@ -181,6 +201,7 @@ const errors = () => container.querySelectorAll('[role="alert"]');
 
 function setup() {
   vi.resetAllMocks();
+  inputConnected = true;
   mocks.list.mockResolvedValue({ _tag: "Success", value: { hostId: "local", deviceId: "" } });
   currentState = deviceState;
   container = document.createElement("div");
@@ -224,6 +245,64 @@ describe("DevicePanel thread switches", () => {
       [threadB, phoneTarget],
       [threadA, phoneTarget],
     ]);
+  });
+});
+
+describe("DevicePanel hardware controls", () => {
+  const panel = (
+    platform: "ios" | "android",
+    kind: "local" | "simlock",
+    runtime?: "xsim" | "xcode",
+  ) => {
+    currentState = {
+      ...deviceState,
+      hosts: [
+        {
+          ...deviceState.hosts[0]!,
+          kind,
+          platforms: [{ platform, available: true, runtime }],
+        },
+      ],
+      devices: [{ ...phone, platform, booted: true }],
+      sessions: [{ ...deviceState.sessions[0]!, platform }],
+    };
+    return devicePanel(threadA, { ...picker, target: { ...phoneTarget, platform } });
+  };
+  const xsimButtons = ["Volume up", "Volume down", "Toggle software keyboard"];
+  const iosButtons = ["App Switcher", "Lock", ...xsimButtons];
+  it("gates iOS input on the connection and keeps Android navigation separate", async () => {
+    setup();
+    inputConnected = false;
+    await using screen = await render(panel("ios", "local", "xsim"), { container });
+    const button = (name: string) => screen.getByRole("button", { name, exact: true });
+    for (const name of iosButtons) await expect.element(button(name)).toBeDisabled();
+    inputConnected = true;
+    await screen.rerender(panel("ios", "local", "xsim"));
+    for (const name of ["Home", ...iosButtons, "Rotate device"]) await button(name).click();
+    expect(mocks.pressButton.mock.calls).toEqual([
+      ["home"],
+      ["appSwitcher"],
+      ["power"],
+      ["volumeUp"],
+      ["volumeDown"],
+      ["toggleKeyboard"],
+    ]);
+    expect(mocks.rotate).toHaveBeenCalledOnce();
+
+    await screen.rerender(panel("ios", "local", "xcode"));
+    for (const name of xsimButtons) expect(button(name).query()).toBeNull();
+    await expect.element(button("Lock")).toBeEnabled();
+    await expect.element(button("App Switcher")).toBeEnabled();
+
+    await screen.rerender(panel("ios", "simlock"));
+    for (const name of [...iosButtons, "Rotate device"]) expect(button(name).query()).toBeNull();
+    await button("Home").click();
+
+    await screen.rerender(panel("android", "local"));
+    for (const name of iosButtons) expect(button(name).query()).toBeNull();
+    await button("Back").click();
+    await button("Recents").click();
+    expect(mocks.pressButton.mock.calls.slice(-3)).toEqual([["home"], ["back"], ["recents"]]);
   });
 });
 
