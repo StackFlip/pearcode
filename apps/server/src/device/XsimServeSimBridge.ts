@@ -58,6 +58,7 @@ interface RefTarget {
 interface AgentSessionRecord {
   udid: string;
   refs: Map<string, RefTarget>;
+  snapshotBounds: { readonly width: number; readonly height: number } | null;
 }
 
 export interface XsimServeSimBridgeOptions {
@@ -107,6 +108,7 @@ const decodeRpcRequest = Schema.decodeUnknownOption(Schema.fromJsonString(RpcReq
 const HealthPayloadSchema = Schema.Struct({
   width: Schema.optionalKey(Schema.Number),
   height: Schema.optionalKey(Schema.Number),
+  scale: Schema.optionalKey(Schema.Number),
   orientation: Schema.optionalKey(Schema.String),
 });
 const decodeHealthPayload = Schema.decodeUnknownOption(Schema.fromJsonString(HealthPayloadSchema));
@@ -360,6 +362,80 @@ const collectRefTargets = (
   }));
 };
 
+const inferDisplayScale = (width: number, height: number, explicitScale?: number): number => {
+  if (explicitScale !== undefined && Number.isFinite(explicitScale) && explicitScale > 0) {
+    return explicitScale;
+  }
+  // Match xsim-serve's rotation-independent pixel density thresholds for raw display dimensions.
+  const shortEdge = Math.min(width, height);
+  if (shortEdge <= 450) return 1;
+  if (shortEdge <= 900) return 2;
+  return 3;
+};
+
+const isLandscapeOrientation = (orientation: string): boolean =>
+  orientation === "landscape_left" || orientation === "landscape_right";
+
+const resolvePointViewport = (
+  screen: {
+    readonly width: number;
+    readonly height: number;
+    readonly orientation: string;
+    readonly scale?: number | undefined;
+  },
+  snapshotBounds: { readonly width: number; readonly height: number } | null,
+): { readonly width: number; readonly height: number } => {
+  const isLandscape = isLandscapeOrientation(screen.orientation);
+  if (
+    snapshotBounds &&
+    snapshotBounds.width > 0 &&
+    snapshotBounds.height > 0 &&
+    snapshotBounds.width > snapshotBounds.height === isLandscape
+  ) {
+    return snapshotBounds;
+  }
+  const scale = inferDisplayScale(screen.width, screen.height, screen.scale);
+  const shouldSwap = isLandscape && screen.width < screen.height;
+  const rawW = shouldSwap ? screen.height : screen.width;
+  const rawH = shouldSwap ? screen.width : screen.height;
+  return {
+    width: Math.max(1, rawW / scale),
+    height: Math.max(1, rawH / scale),
+  };
+};
+
+const clampUnit = (value: number): number =>
+  Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
+
+const transformViewportToFramebuffer = (
+  uRaw: number,
+  vRaw: number,
+  orientation: string,
+): { readonly x: number; readonly y: number } => {
+  const u = clampUnit(uRaw);
+  const v = clampUnit(vRaw);
+  switch (orientation) {
+    case "portrait_upside_down":
+      return { x: 1 - u, y: 1 - v };
+    case "landscape_right":
+      return { x: v, y: 1 - u };
+    case "landscape_left":
+      return { x: 1 - v, y: u };
+    default:
+      return { x: u, y: v };
+  }
+};
+
+const normalizedRefTap = (
+  refTarget: RefTarget,
+  viewport: { readonly width: number; readonly height: number },
+  orientation: string,
+): { readonly x: number; readonly y: number } => {
+  const u = (refTarget.frame.x + refTarget.frame.width / 2) / viewport.width;
+  const v = (refTarget.frame.y + refTarget.frame.height / 2) / viewport.height;
+  return transformViewportToFramebuffer(u, v, orientation);
+};
+
 const decodeJsonSync = <A>(decode: (input: string) => Option.Option<A>, raw: string): A | null =>
   Option.getOrUndefined(decode(raw)) ?? null;
 
@@ -369,7 +445,10 @@ export async function startXsimServeSimBridge(
 ): Promise<XsimServeSimBridgeHandle> {
   const token = NodeCrypto.randomBytes(32).toString("hex");
   const sessions = new Map<string, AgentSessionRecord>();
-  const screenSizes = new Map<string, { width: number; height: number; orientation: string }>();
+  const screenSizes = new Map<
+    string,
+    { width: number; height: number; orientation: string; scale?: number }
+  >();
   const activeCleanup = new Set<() => void>();
   const inputChannels = new Map<string, UpstreamInputChannel>();
   const socketCache = new Map<string, { path: string; expiresAt: number }>();
@@ -575,7 +654,13 @@ export async function startXsimServeSimBridge(
 
   const getScreenInfo = async (
     udid: string,
-  ): Promise<{ width: number; height: number; orientation: string; connected: boolean }> => {
+  ): Promise<{
+    width: number;
+    height: number;
+    orientation: string;
+    scale?: number;
+    connected: boolean;
+  }> => {
     const sock = await resolveCachedSocket(udid);
     if (!sock) {
       const cached = screenSizes.get(udid);
@@ -583,6 +668,7 @@ export async function startXsimServeSimBridge(
         width: cached?.width ?? DEFAULT_WIDTH,
         height: cached?.height ?? DEFAULT_HEIGHT,
         orientation: cached?.orientation ?? "portrait",
+        ...(cached?.scale !== undefined ? { scale: cached.scale } : {}),
         connected: false,
       };
     }
@@ -594,7 +680,16 @@ export async function startXsimServeSimBridge(
         const height =
           parsed?.height && parsed.height > 0 ? Math.round(parsed.height) : DEFAULT_HEIGHT;
         const orientation = toClientOrientation(parsed?.orientation);
-        const info = { width, height, orientation };
+        const scale =
+          parsed?.scale !== undefined && Number.isFinite(parsed.scale) && parsed.scale > 0
+            ? parsed.scale
+            : undefined;
+        const info = {
+          width,
+          height,
+          orientation,
+          ...(scale !== undefined ? { scale } : {}),
+        };
         screenSizes.set(udid, info);
         return { ...info, connected: true };
       }
@@ -608,6 +703,7 @@ export async function startXsimServeSimBridge(
       width: cached?.width ?? DEFAULT_WIDTH,
       height: cached?.height ?? DEFAULT_HEIGHT,
       orientation: cached?.orientation ?? "portrait",
+      ...(cached?.scale !== undefined ? { scale: cached.scale } : {}),
       connected: true,
     };
   };
@@ -782,7 +878,7 @@ export async function startXsimServeSimBridge(
     const sessionRecord: AgentSessionRecord =
       existing ??
       (() => {
-        const created: AgentSessionRecord = { udid, refs: new Map() };
+        const created: AgentSessionRecord = { udid, refs: new Map(), snapshotBounds: null };
         if (sessionId) sessions.set(sessionId, created);
         return created;
       })();
@@ -824,6 +920,11 @@ export async function startXsimServeSimBridge(
       }
       case "snapshot": {
         const nodes = await options.fetchAx(udid);
+        const rootNode = nodes.length === 1 && nodes[0]?.type === "Application" ? nodes[0] : null;
+        sessionRecord.snapshotBounds =
+          rootNode && rootNode.frame.width > 0 && rootNode.frame.height > 0
+            ? { width: rootNode.frame.width, height: rootNode.frame.height }
+            : null;
         const targets = collectRefTargets(nodes, Boolean(parsed.interactive));
         sessionRecord.refs.clear();
         for (const item of targets) sessionRecord.refs.set(item.ref, item);
@@ -850,6 +951,7 @@ export async function startXsimServeSimBridge(
           };
         }
         const screen = await getScreenInfo(udid);
+        const viewport = resolvePointViewport(screen, sessionRecord.snapshotBounds);
         let nx: number;
         let ny: number;
         if (target.startsWith("@")) {
@@ -863,8 +965,9 @@ export async function startXsimServeSimBridge(
               ok: false,
             };
           }
-          nx = (refTarget.frame.x + refTarget.frame.width / 2) / screen.width;
-          ny = (refTarget.frame.y + refTarget.frame.height / 2) / screen.height;
+          const point = normalizedRefTap(refTarget, viewport, screen.orientation);
+          nx = point.x;
+          ny = point.y;
         } else {
           const xNum = Number(target);
           const yNum = Number(args[1]);
@@ -877,8 +980,12 @@ export async function startXsimServeSimBridge(
               ok: false,
             };
           }
-          nx = xNum >= 0 && xNum <= 1 && yNum >= 0 && yNum <= 1 ? xNum : xNum / screen.width;
-          ny = xNum >= 0 && xNum <= 1 && yNum >= 0 && yNum <= 1 ? yNum : yNum / screen.height;
+          const isNormalized = xNum >= 0 && xNum <= 1 && yNum >= 0 && yNum <= 1;
+          const u = isNormalized ? xNum : xNum / viewport.width;
+          const v = isNormalized ? yNum : yNum / viewport.height;
+          const point = transformViewportToFramebuffer(u, v, screen.orientation);
+          nx = point.x;
+          ny = point.y;
         }
         const ok = await sendInputEvents(udid, [
           { kind: "touchDown", x: nx, y: ny },
@@ -914,6 +1021,7 @@ export async function startXsimServeSimBridge(
           };
         }
         const screen = await getScreenInfo(udid);
+        const viewport = resolvePointViewport(screen, sessionRecord.snapshotBounds);
         const refTarget = sessionRecord.refs.get(refArg);
         if (!refTarget) {
           return {
@@ -924,8 +1032,7 @@ export async function startXsimServeSimBridge(
             ok: false,
           };
         }
-        const nx = (refTarget.frame.x + refTarget.frame.width / 2) / screen.width;
-        const ny = (refTarget.frame.y + refTarget.frame.height / 2) / screen.height;
+        const { x: nx, y: ny } = normalizedRefTap(refTarget, viewport, screen.orientation);
         const tapped = await sendInputEvents(udid, [
           { kind: "touchDown", x: nx, y: ny },
           { kind: "touchUp", x: nx, y: ny },
@@ -1024,6 +1131,8 @@ export async function startXsimServeSimBridge(
           headers: { "content-type": "text/plain" },
           body: next,
         });
+        sessionRecord.snapshotBounds = null;
+        screenSizes.delete(udid);
         return {
           status: 200,
           exitCode: 0,

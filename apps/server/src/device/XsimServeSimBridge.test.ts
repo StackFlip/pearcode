@@ -1095,4 +1095,175 @@ describe("XsimServeSimBridge", () => {
         }
       }),
   );
+
+  it.effect(
+    "normalizes 1x accessibility point coordinates against 3x pixel /health and transforms landscape touches",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const dir = yield* withTempDir("t3-xsim-bridge-3x-");
+          const socketPath = NodePath.join(dir, "serve.sock");
+          const udid = "IOS-SIM-3X";
+          const receivedInputs: Array<Buffer> = [];
+          let currentOrientation = "portrait";
+
+          const sockServer = NodeHttp.createServer((req, res) => {
+            const chunks: Array<Buffer> = [];
+            req.on("data", (c: Buffer) => chunks.push(c));
+            req.on("end", () => {
+              if (req.url === "/health") {
+                res.writeHead(200, { "content-type": "application/json" });
+                res.end(
+                  JSON.stringify({
+                    ok: true,
+                    width: 1170,
+                    height: 2532,
+                    orientation: currentOrientation,
+                  }),
+                );
+                return;
+              }
+              if (req.url === "/control/orientation" && req.method === "POST") {
+                currentOrientation = Buffer.concat(chunks).toString("utf8").trim();
+                res.writeHead(200);
+                res.end("ok");
+                return;
+              }
+              if (req.url === "/input" && req.method === "POST") {
+                receivedInputs.push(Buffer.concat(chunks));
+                res.writeHead(200);
+                res.end("ok");
+                return;
+              }
+              res.writeHead(404);
+              res.end();
+            });
+          });
+
+          yield* Effect.acquireRelease(
+            Effect.promise(
+              () =>
+                new Promise<void>((resolve) => {
+                  sockServer.listen(socketPath, () => resolve());
+                }),
+            ),
+            () =>
+              Effect.promise(
+                () => new Promise<void>((resolve) => sockServer.close(() => resolve())),
+              ),
+          );
+
+          const bridge = yield* Effect.acquireRelease(
+            Effect.promise(() =>
+              startXsimServeSimBridge({
+                listSimulators: async () => [],
+                resolveSocket: async (requested) => (requested === udid ? socketPath : null),
+                runSimctl: async () => ({ stdout: "", stderr: "", code: 0 }),
+                fetchAx: async () => [
+                  {
+                    type: "Application",
+                    frame: { x: 0, y: 0, width: 390, height: 844 },
+                    AXLabel: null,
+                    AXUniqueId: null,
+                    AXValue: null,
+                    enabled: true,
+                    children: [
+                      {
+                        type: "Button",
+                        frame: { x: 28, y: 767, width: 334, height: 35 },
+                        AXLabel: "Continue",
+                        AXUniqueId: "continue-btn",
+                        AXValue: null,
+                        enabled: true,
+                        children: [],
+                      },
+                      {
+                        type: "TextField",
+                        frame: { x: 20, y: 402, width: 350, height: 40 },
+                        AXLabel: "Email",
+                        AXUniqueId: "email-field",
+                        AXValue: null,
+                        enabled: true,
+                        children: [],
+                      },
+                    ],
+                  },
+                ],
+              }),
+            ),
+            (handle) => Effect.promise(() => handle.stop()),
+          );
+
+          const cliPath = yield* ensureXsimAgentCli(dir).pipe(Effect.provide(NodeServices.layer));
+          const configPath = NodePath.join(dir, "agent-config.json");
+          NodeFS.writeFileSync(
+            configPath,
+            JSON.stringify({ daemonBaseUrl: bridge.origin, daemonAuthToken: bridge.token }),
+          );
+          const runCli = (args: ReadonlyArray<string>) =>
+            new Promise<string>((resolve, reject) => {
+              NodeChildProcess.execFile(
+                process.execPath,
+                [cliPath, ...args, "--config", configPath, "--session", "t3-3x", "--udid", udid],
+                { encoding: "utf8" },
+                (error, stdout, stderr) => {
+                  if (error) reject(new Error(`${error.message}\n${stderr}`));
+                  else resolve(stdout);
+                },
+              );
+            });
+
+          const lastTouchBp = () => {
+            const down = receivedInputs.at(-2)!;
+            const up = receivedInputs.at(-1)!;
+            assert.equal(down[0], 1);
+            assert.equal(up[0], 3);
+            return {
+              x: down.readUInt16BE(2),
+              y: down.readUInt16BE(4),
+              upX: up.readUInt16BE(2),
+              upY: up.readUInt16BE(4),
+            };
+          };
+
+          // 1. Before snapshot: numeric point coords infer 3x scale from 1170x2532.
+          yield* Effect.promise(() => runCli(["press", "195", "422"]));
+          assert.deepEqual(lastTouchBp(), { x: 5000, y: 5000, upX: 5000, upY: 5000 });
+
+          // 2. After snapshot: @e1 uses 390x844 Application bounds instead of 1170x2532 pixels.
+          const snap = yield* Effect.promise(() => runCli(["snapshot", "-i"]));
+          assert.include(snap, '@e1 [Button] "Continue"');
+          assert.include(snap, '@e2 [TextField] "Email"');
+          yield* Effect.promise(() => runCli(["press", "@e1"]));
+          const continueTap = lastTouchBp();
+          assert.equal(continueTap.x, 5000);
+          assert.equal(continueTap.upX, 5000);
+          assert.closeTo(continueTap.y, 9295, 1);
+          assert.closeTo(continueTap.upY, 9295, 1);
+
+          // 3. fill @e2 taps center in 1x points before sending HID key events.
+          const beforeFill = receivedInputs.length;
+          yield* Effect.promise(() => runCli(["fill", "@e2", "a"]));
+          const fillDown = receivedInputs[beforeFill]!;
+          const fillUp = receivedInputs[beforeFill + 1]!;
+          assert.equal(fillDown[0], 1);
+          assert.equal(fillUp[0], 3);
+          assert.equal(fillDown.readUInt16BE(2), 5000);
+          assert.equal(fillDown.readUInt16BE(4), 5000);
+          assert.isTrue(receivedInputs.slice(beforeFill + 2).some((pkt) => pkt[0] === 5));
+
+          // 4. Normalized 0..1 coords remain supported.
+          yield* Effect.promise(() => runCli(["press", "0.25", "0.75"]));
+          assert.deepEqual(lastTouchBp(), { x: 2500, y: 7500, upX: 2500, upY: 7500 });
+
+          // 5. Landscape rotation swaps inferred point viewport (844x390) and maps to framebuffer axes.
+          yield* Effect.promise(() => runCli(["rotate", "landscape-left"]));
+          assert.equal(currentOrientation, "landscape-left");
+          yield* Effect.promise(() => runCli(["press", "422", "195"]));
+          assert.deepEqual(lastTouchBp(), { x: 5000, y: 5000, upX: 5000, upY: 5000 });
+          yield* Effect.promise(() => runCli(["press", "211", "0"]));
+          assert.deepEqual(lastTouchBp(), { x: 10000, y: 2500, upX: 10000, upY: 2500 });
+        }),
+      ),
+  );
 });
