@@ -17,3 +17,11 @@ On Linux the Debian package and desktop executable are both named `pearcode`. On
 The desktop app writes its bundled CLI to `$T3CODE_HOME/bin/pearcode-cli` and leaves an existing upstream `t3` command in place. With the default home, run `~/.t3/bin/pearcode-cli` to select the Pear Code CLI explicitly.
 
 The server still uses `~/.t3` by default. To run both servers at once, give Pear Code a separate home, for example `T3CODE_HOME="$HOME/.pearcode" pearcode` on Linux. If a different build has already migrated the shared database beyond what Pear Code recognizes, use a compatible build or a separate home. Leave the original database and its migration history intact.
+
+## Tracking stable T3 Code releases
+
+[Watch T3 Code stable releases](https://github.com/StackFlip/pearcode/actions/workflows/upstream-release-watch.yml) checks the latest upstream stable every six hours and can also run manually on `main`. It assigns one tracking issue per new tag to `MrPancakes39`. Set the repository variable `UPSTREAM_SYNC_ASSIGNEE` to change the recipient. Enable email for participating conversations in [GitHub notification settings](https://github.com/settings/notifications) to receive the assignment by email.
+
+A clean merge opens a draft PR. Review upstream workflow changes separately, as the draft keeps Pear Code's workflows. Approve CI runs if prompted and use **Create a merge commit** to preserve upstream ancestry. Conflicts are listed in the issue for manual resolution. Fetch upstream tags explicitly with `git fetch --no-tags upstream refs/tags/<tag>` and merge `FETCH_HEAD` on a review branch, since a local tag may refer to a Pear Code release.
+
+Closing the issue or PR stops automatic retries for that tag. If GitHub blocks PR creation, enable **Allow GitHub Actions to create and approve pull requests** under Settings → Actions → General at both organization and repository level, then rerun the workflow. It reuses the tracking issue and branch. The workflow never approves, merges or publishes releases.
