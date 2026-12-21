@@ -10,7 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { Check, CircleAlert, SlidersHorizontal } from "lucide-react";
 import { useAtomMount } from "@effect/atom-react";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { mSource, msg, T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
 import { Button } from "~/components/ui/button";
@@ -35,7 +35,7 @@ import {
   useEnvironmentScopeDenied,
 } from "~/state/session";
 import { cn } from "~/lib/utils";
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 
 const platformName = (platform: DevicePlatform) => (platform === "ios" ? "iOS" : "Android");
 
@@ -114,7 +114,7 @@ function DeviceHostDiagnostics(props: {
 export function platformSetupStatus(
   state: DeviceServiceState,
   platform: DevicePlatform,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ) {
   const hasDevices = state.devices.some((device) => device.platform === platform);
   if (platform === "android" && !hasDevices && isAndroidDiscoveryUncertain(state)) {
@@ -470,6 +470,7 @@ export function CreateIosSimulatorAction({
 }
 
 function SimulatorCreator(props: CreateIosSimulatorProps & { readonly hostId: DeviceHostId }) {
+  const m = useMessages();
   const gt = useGT();
   const createIosSimulator = useAtomCommand(deviceEnvironment.createIosSimulator, {
     reportFailure: false,
@@ -507,7 +508,7 @@ function SimulatorCreator(props: CreateIosSimulatorProps & { readonly hostId: De
     const result = await listOptions(request);
     setPending(null);
     if (result._tag === "Failure") {
-      setError(formatEnvironmentQueryError(result.cause));
+      setError(formatEnvironmentQueryError(result.cause, m));
     } else if (!result.value.runtimes.length) {
       setMissingRuntime(result.value.runtime);
     } else {
@@ -538,7 +539,7 @@ function SimulatorCreator(props: CreateIosSimulatorProps & { readonly hostId: De
     );
     setPending(null);
     if (result._tag === "Failure") {
-      setError(formatEnvironmentQueryError(result.cause));
+      setError(formatEnvironmentQueryError(result.cause, m));
       return;
     }
     setOptions(null);
