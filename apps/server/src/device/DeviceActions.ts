@@ -4,13 +4,13 @@ import {
   type DeviceActionType,
   type DeviceCapabilities,
   type DeviceForegroundApp,
-  DeviceOperationError,
-  DeviceActionUnavailableError,
   type DeviceOrientation,
   type DevicePlatform,
   type DeviceSettings,
   type DeviceTextSize,
-} from "@t3tools/contracts";
+  DeviceOperationError,
+  DeviceActionUnavailableError,
+} from "@t3tools/contracts/device";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
