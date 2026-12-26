@@ -1,5 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import type { DeviceHostSummary, DeviceSummary, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DeviceHostSummary, DeviceSummary } from "@t3tools/contracts/device";
 import { useMessages, useGT } from "gt-react";
 import { useRef, useState } from "react";
 import { renewDeviceHubAccess, useDeviceHubAccess } from "~/state/device";

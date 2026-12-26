@@ -1,4 +1,4 @@
-import type { DeviceDetail, DeviceSummary } from "@t3tools/contracts";
+import type { DeviceDetail, DeviceSummary } from "@t3tools/contracts/device";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 

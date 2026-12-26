@@ -1,18 +1,18 @@
 import { DeviceHostUpdates } from "./DeviceHostUpdates";
-import {
-  AuthOrchestrationOperateScope,
-  AuthSettingsWriteScope,
-  type DeviceHostId,
-  type DeviceIosSimulatorOptions,
-  type DevicePlatform,
-  type DeviceServiceState,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  DeviceHostId,
+  DeviceIosSimulatorOptions,
+  DevicePlatform,
+  DeviceServiceState,
+} from "@t3tools/contracts/device";
 import { Check, CircleAlert, SlidersHorizontal } from "lucide-react";
 import { useAtomMount } from "@effect/atom-react";
 import { mSource, msg, T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
+import { startPanelOpen } from "~/rightPanelStore";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import {
@@ -235,9 +235,10 @@ export function DeviceSetup(props: {
   ) => {
     if (!readEnvironmentScope(props.environmentId, AuthSettingsWriteScope)) return;
     setPending(kind);
+    const openPanel = startPanelOpen();
     const result = await configure({ environmentId: props.environmentId, input });
     setPending(null);
-    if (kind === "complete" && result._tag === "Success") props.onComplete?.();
+    if (kind === "complete" && result._tag === "Success") openPanel(() => props.onComplete?.());
   };
 
   return (
